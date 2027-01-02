@@ -4,15 +4,24 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
-/** The list of property rows of an item: the built-in properties, then the custom fields. */
+/** A list of property rows: in two columns where the place it is in is 512 px wide or more. */
 export function PropertyList({ className, ...props }: ComponentProps<"dl">) {
-  return <dl className={cn("flex flex-col gap-1", className)} data-slot="property-list" {...props} />;
+  return (
+    <div className="@container">
+      <dl
+        className={cn("grid grid-cols-1 gap-x-6 gap-y-1 @lg:grid-cols-2", className)}
+        data-slot="property-list"
+        {...props}
+      />
+    </div>
+  );
 }
 
 /**
- * One property: its label (Small, muted, 96 px) and the slot for its value, which is a
- * `ValueButton` (or, for a field typed in place, a `GHOST_FIELD`). `error` is the core's refusal of
- * the last edit and `hint` a muted note, both shown under the value.
+ * One property: its label (Small, muted, 96 px; a wider one wraps, within a word if need be) and
+ * the slot for its value, which is a `ValueButton` (or, for a field typed in place, a
+ * `GHOST_FIELD`). `error` is the core's refusal of the last edit and `hint` a muted note, both shown
+ * under the value.
  */
 export function PropertyRow({
   label,
@@ -20,6 +29,7 @@ export function PropertyRow({
   error,
   hint,
   children,
+  className,
   ...props
 }: {
   label: string;
@@ -30,8 +40,12 @@ export function PropertyRow({
   children: ReactNode;
 } & Omit<ComponentProps<"div">, "children">) {
   return (
-    <div className="grid grid-cols-[6rem_minmax(0,1fr)] items-start gap-2" data-slot="property-row" {...props}>
-      <dt className="flex min-h-7 flex-col justify-center text-muted-foreground text-xs leading-4">
+    <div
+      className={cn("grid grid-cols-[6rem_minmax(0,1fr)] items-start gap-2", className)}
+      data-slot="property-row"
+      {...props}
+    >
+      <dt className="wrap-anywhere flex min-h-7 min-w-0 flex-col justify-center text-muted-foreground text-xs leading-4">
         {label}
         {note ? <span>{note}</span> : null}
       </dt>
@@ -72,13 +86,14 @@ export function NoValue() {
 }
 
 /**
- * The look of a field typed in place (the `className` of an `Input`): no border until it is
- * hovered or focused, 28 px high at the sizes the app runs at, so it sits in a row like a
- * `ValueButton`. The refused look is `has-aria-invalid:`, which matches `aria-invalid="true"` only;
- * an attribute selector would also match the `aria-invalid="false"` that a valid editor carries.
+ * The look of a field typed in place (the `className` of an `Input`): no border until it has the
+ * focus or is marked invalid, 28 px high at the sizes the app runs at, and its text starting where
+ * a `ValueButton`'s does, so it sits in a row like one. The refused look is `has-aria-invalid:`,
+ * which matches `aria-invalid="true"` only; an attribute selector would also match the
+ * `aria-invalid="false"` that a valid editor carries.
  */
 export const GHOST_FIELD =
-  "border-transparent bg-transparent text-ui shadow-none before:hidden hover:bg-accent has-focus-visible:border-ring has-focus-visible:bg-background has-aria-invalid:border-destructive/36 sm:text-ui dark:bg-transparent dark:has-focus-visible:bg-background [&_input]:placeholder:text-muted-foreground";
+  "border-transparent bg-transparent text-ui shadow-none before:hidden hover:bg-accent has-focus-visible:border-ring has-focus-visible:bg-background has-aria-invalid:border-destructive/36 sm:text-ui dark:bg-transparent dark:has-focus-visible:bg-background [&_input]:ps-2 [&_input]:placeholder:text-muted-foreground";
 
 /** An icon-only button's name, shown on hover and focus. */
 export function WithTooltip({

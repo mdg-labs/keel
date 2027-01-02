@@ -1,19 +1,21 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { Query_Deserialize } from "@/lib/bindings.gen";
-import { CoreError, workspaceSwitches } from "@/lib/core";
+import { CoreError, isOutcomeUnknown, workspaceSwitches } from "@/lib/core";
 import { CORE_QUERY_KEY } from "@/lib/query-client";
 import { useCoreCommand } from "@/lib/use-core";
 import { type Between, dropCommand, type Move } from "./drop";
 
 /**
  * How a send ended: the core made the move, the core (or the read of the neighbours) refused it
- * with `message` (none for a read-only refusal, which has its toast), or another move was still
- * on its way and nothing was sent.
+ * with `message` (none for a read-only refusal, which has its toast), it cannot be told whether
+ * the core made it (`unknown`; `execute` has shown its toast), or another move was still on its
+ * way and nothing was sent.
  */
 export type MoveOutcome =
   | { type: "moved" }
   | { type: "refused"; message: string | null }
+  | { type: "unknown"; message: string }
   | { type: "busy" };
 
 function readsItems(key: readonly unknown[]): boolean {
@@ -61,6 +63,7 @@ export function useMoveCard(onMoved: (move: Move) => void) {
       // A read-only refusal has its own toast (`execute`).
       if (failure instanceof CoreError && failure.readOnly) return { type: "refused", message: null };
       const message = failure instanceof Error ? failure.message : String(failure);
+      if (isOutcomeUnknown(failure)) return { type: "unknown", message };
       setError(message);
       return { type: "refused", message };
     }

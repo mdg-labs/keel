@@ -647,6 +647,19 @@ describe("managing a view from the sidebar", () => {
     await expect.element(page.getByRole("menuitem", { name: "Move up" })).toHaveAttribute("aria-disabled", "true");
   });
 
+  it("does not say that a view was not moved when that cannot be told", async () => {
+    const shell = seed();
+    shell.state.views.push(savedView("v1", "One", { rank: "10" }), savedView("v2", "Two", { rank: "20" }));
+    await renderApp("/");
+    shell.state.writeFails.set("core_execute:reorder_view", "unknown");
+    await actions("One");
+    await page.getByRole("menuitem", { name: "Move down" }).click();
+    await expect
+      .element(page.getByText("It is not known whether the change was made", { exact: true }))
+      .toBeInTheDocument();
+    expect(page.getByText("One was not moved", { exact: true }).elements()).toHaveLength(0);
+  });
+
   it("deletes it with DeleteView, and restores it from the toast with RestoreView", async () => {
     const shell = seed();
     shell.state.views.push(openWork());

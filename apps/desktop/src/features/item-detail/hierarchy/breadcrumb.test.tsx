@@ -92,3 +92,87 @@ describe("the path of an item in the header bar", () => {
     await expect.poll(crumbs).toEqual(["Keel", "Docs epic", "Write the docs"]);
   });
 });
+
+const bar = () => document.querySelector("[data-slot=item-panel-bar]") as HTMLElement;
+const rect = (element: Element) => element.getBoundingClientRect();
+const hidden = () => page.getByRole("button", { name: "Show the rest of the path", exact: true });
+
+/** Gives the project, the epic and the task names that do not fit the bar side by side. */
+function longNames(core: ReturnType<typeof seed>) {
+  core.state.projects[0]!.title = "Website relaunch for the whole product family";
+  core.state.items.find((item) => item.id === "e1")!.title = "Design system and brand refresh across every page";
+  core.state.items.find((item) => item.id === "t1")!.title = "Write the documentation of every component";
+  return [
+    "Website relaunch for the whole product family",
+    "Design system and brand refresh across every page",
+    "Write the documentation of every component",
+  ] as const;
+}
+
+/** The key is on one line, in full, inside the bar, and its copy icon starts after it. */
+function expectKeyWhole(key: string) {
+  const button = page.getByRole("button", { name: `Copy key ${key}` }).element();
+  const text = button.querySelector<HTMLElement>("[data-slot=item-key]")!;
+  const icon = button.querySelector("svg")!;
+  expect(text.textContent).toBe(key);
+  expect(text.scrollWidth).toBeLessThanOrEqual(text.clientWidth + 1);
+  expect(rect(text).height).toBeLessThanOrEqual(16);
+  expect(rect(icon).left - rect(text).right).toBeGreaterThanOrEqual(4);
+  expect(rect(button).right).toBeLessThanOrEqual(rect(bar()).right);
+}
+
+describe("a path too long for the bar", () => {
+  afterEach(async () => {
+    await page.viewport(414, 896);
+  });
+
+  it("keeps the project and the direct parent and lists the rest under …", async () => {
+    await page.viewport(1024, 768);
+    const core = seed();
+    const [project, epic, task] = longNames(core);
+    await openPanel("s1");
+    await expect.poll(crumbs).toEqual([project, "…", task]);
+    expectKeyWhole("KEEL-6");
+    await expect.element(page.getByRole("button", { name: "Parent options" })).toBeVisible();
+    await hidden().click();
+    await page.getByRole("menuitem", { name: epic }).click();
+    await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue(epic);
+  });
+
+  it("truncates a project and a direct parent that have nothing between them to collapse", async () => {
+    await page.viewport(480, 800);
+    const core = seed();
+    const [project, epic] = longNames(core);
+    await openPanel("t1");
+    await expect.poll(crumbs).toEqual([project, epic]);
+    await expect.element(hidden()).not.toBeInTheDocument();
+    const path = document.querySelector<HTMLElement>("[data-slot=item-panel-bar] nav")!;
+    await expect.poll(() => path.scrollWidth - path.clientWidth).toBeLessThanOrEqual(0);
+    expectKeyWhole("KEEL-3");
+  });
+
+  it("measures the path anew when what it names is renamed", async () => {
+    await page.viewport(1024, 768);
+    const core = seed();
+    const [project, , task] = longNames(core);
+    await openPanel("s1");
+    await expect.poll(crumbs).toEqual([project, "…", task]);
+    core.state.projects[0]!.title = "Keel";
+    core.state.items.find((item) => item.id === "e1")!.title = "Docs epic";
+    core.state.items.find((item) => item.id === "t1")!.title = "Write the docs";
+    await core.emitChange([{ type: "item", id: "t1" }]);
+    await expect.poll(crumbs).toEqual(["Keel", "Docs epic", "Write the docs"]);
+  });
+
+  it("shows the whole path again when the bar has room for it", async () => {
+    await page.viewport(360, 800);
+    seed();
+    await openPanel("s1");
+    await expect.poll(crumbs).toEqual(["Keel", "…", "Write the docs"]);
+    await page.viewport(1024, 768);
+    await expect.poll(crumbs).toEqual(["Keel", "Docs epic", "Write the docs"]);
+    await expect.element(hidden()).not.toBeInTheDocument();
+    await page.viewport(360, 800);
+    await expect.poll(crumbs).toEqual(["Keel", "…", "Write the docs"]);
+  });
+});

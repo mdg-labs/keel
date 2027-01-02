@@ -38,11 +38,11 @@
 //! diffing every commit on the document itself would be quadratic in the length of the log
 //! (measured on a log of 100,000 changes: about 300 ms per diff near its start, under 1 ms near
 //! its end). [`WorkspaceDoc::history_walk`] therefore diffs on a copy of the document that it
-//! builds as it goes, importing each commit just before diffing it, in causal order: every diff
-//! is taken at the newest commit of the copy. The copy is held in memory for the length of the
-//! walk. [`WorkspaceDoc::history_of`] diffs on the document itself and is for the newest
-//! commit, the one a command just made; for an older one it costs as much as the operations
-//! after it.
+//! builds as it goes, importing each commit just before diffing it, in causal order: no diff
+//! goes back over a commit that builds on the one it is of, only over commits made beside it.
+//! The copy is held in memory for the length of the walk. [`WorkspaceDoc::history_of`] diffs on
+//! the document itself and is for the newest commit, the one a command just made; for an older
+//! one it costs as much as the operations after it.
 //!
 //! The library's diff also grows faster than the commit when containers are nested deep (a
 //! commit of 10,000 nested containers took 2.6 s to diff in a release build). The walk
@@ -57,11 +57,13 @@
 //! a structure nested deeper (it deletes the key that holds a deep subtree): it acts only on the
 //! shallow container, so it is diffed like any other commit, and the library's diff of it costs
 //! time and memory that grow faster than linearly with the nesting, on the import and again on
-//! every later rebuild, up to running out of memory. Keel never writes such a structure; this
-//! is a known limit for updates that other clients write. Every other commit costs the library
-//! calls below, each of which works on the commit's own operations; the whole derivation of one
-//! commit of each wide shape was measured to grow in proportion to it (4 times the size, 4 to
-//! 5.5 times the time):
+//! every later rebuild, up to running out of memory. Keel never writes such a structure, and
+//! [`WorkspaceDoc::check_update`], which `keel-core` calls before an import, refuses an update
+//! that holds one; it is a limit for a log that holds one already. Every other commit costs the
+//! library calls below, which work on the commit's own operations; the diffs and the checkout
+//! also go back past the commits that the document they run on holds after it or beside it, and
+//! out again. The whole derivation of one commit of each wide shape was measured to grow in
+//! proportion to it (4 times the size, 4 to 5.5 times the time):
 //!
 //! | call | cost |
 //! |---|---|
@@ -71,7 +73,8 @@
 //! | `import` into the copy | the commit's size |
 //! | `export_json_in_id_span` | the commit's size |
 //! | `get_path_to_container` | the container's depth: at most `MAX_PATH_DEPTH` for a container of a commit that does not remove a deeper structure; for one that does, at most `MAX_UNPLACED_CONTAINERS` lookups of any depth are made |
-//! | `diff`, twice | the commit's size, except for a commit that removes or overwrites a structure nested deeper than `MAX_PATH_DEPTH` (see above) |
+//! | `diff`, twice | the commit's size and the way past the commits after it or beside it, except for a commit that removes or overwrites a structure nested deeper than `MAX_PATH_DEPTH` (see above) |
+//! | `checkout` to the commit and back, at most once per commit and only for one that gives a field its first `field_states` entry, or removes an entry, while the document diffed on holds commits after it or beside it | the way past those and back, which each `diff` also goes: no more than one `diff` |
 //!
 //! Measured in a release build for one commit of 100,000 sibling containers (about 2.3 s for the
 //! whole derivation), keys in one map (0.5 s), tree nodes (1.0 s), operations on one list
@@ -136,29 +139,37 @@
 //! is the same everywhere); a record keeps at most `MAX_FIELD_CHANGES_PER_RECORD` changes and
 //! ends in a count of those left out.
 //!
+//! One value is read that a commit need not hold: the list `field_ids` of a project's node,
+//! which says what a field without an entry in `field_states` was. It is read only for a commit
+//! that gives a field its first entry or removes one, for each node it does that to, and each
+//! time only as far as `MAX_HISTORY_VALUE_SIZE`. A longer list is not compared: that change of
+//! `field_states` is listed under [`HistoryEntity::Unplaced`]. Reads of the project have no such
+//! limit.
+//!
 //! The functions here return an error only when the document has writes pending (a caller's
 //! mistake), cannot name its workspace (the store refuses imports that change the workspace ID,
 //! so only a document that is corrupt locally), or, for `history_of`, when given a change the
 //! document does not hold.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use keel_domain::{
-    Attribution, Client, CommandId, CommitMeta, DependencyId, FieldChange, HistoryChange,
+    Attribution, Client, CommandId, CommitMeta, DependencyId, FieldChange, FieldId, HistoryChange,
     HistoryEntity, HistoryRecord, MAX_FIELD_CHANGES_PER_RECORD, MAX_HISTORY_VALUE_DEPTH,
     MAX_HISTORY_VALUE_SIZE, NodeId, PeerId, PersonId, SYSTEM_PERSON, SizeDelta, Timestamp, ViewId,
     WorkspaceId, cap_changes, derived_id,
 };
 use loro::event::{Diff, DiffBatch, ListDiffItem, MapDelta};
 use loro::{
-    ChangeMeta, ContainerID, ContainerType, ExportMode, Frontiers, ID, IdSpan, Index, JsonListOp,
-    JsonMapOp, JsonMovableListOp, JsonOpContent, JsonTreeOp, LoroValue, TextDelta,
+    ChangeMeta, Container, ContainerID, ContainerType, ExportMode, Frontiers, ID, IdSpan, Index,
+    JsonListOp, JsonMapOp, JsonMovableListOp, JsonOpContent, JsonTreeOp, LoroValue, TextDelta,
     TreeExternalDiff, TreeParentId, ValueOrContainer,
 };
 
 use crate::codec::Result;
 use crate::doc::{ChangeId, TREE, Version, WorkspaceDoc};
 use crate::error::StoreError;
+use crate::tree::FIELD_STATES;
 
 /// Keys every row carries that restate the record's own author and time.
 const AUDIT_KEYS: [&str; 5] = [
@@ -188,6 +199,11 @@ fn too_deep() -> String {
     format!("it touches a container nested deeper than {MAX_PATH_DEPTH} containers")
 }
 
+/// Why a value over [`MAX_HISTORY_VALUE_SIZE`] is not read.
+fn too_large() -> String {
+    format!("a value larger than {MAX_HISTORY_VALUE_SIZE} (nodes plus bytes of strings and keys)")
+}
+
 /// Why something cannot be described; it ends up in an [`HistoryEntity::Unplaced`] record.
 type Placed<T> = std::result::Result<T, String>;
 
@@ -205,6 +221,32 @@ enum Place {
         entity: HistoryEntity,
         prefix: String,
     },
+}
+
+/// What describing a container reads of its commit besides the container's own diff, and what is
+/// left to tell once the containers are described.
+struct Around<'a> {
+    /// The way back from the commit to the state before it.
+    back: HashMap<&'a ContainerID, &'a Diff<'static>>,
+    /// The commit's first operation.
+    first: ID,
+    /// The changes of `field_states` that need the list `field_ids`.
+    listed: Vec<Listed>,
+}
+
+/// The entry of one field in a project's `field_states` before and after a commit: its key, then
+/// for each side `true` for a rank, `false` for `false` and `None` for no entry.
+type Entry = (String, Option<bool>, Option<bool>);
+
+/// A commit's change of a project's `field_states` that is told with the node's list
+/// `field_ids`, a field having no entry on one side. The commit need not hold that list.
+struct Listed {
+    /// The `field_states` map.
+    container: ContainerID,
+    /// The node's metadata map, which holds the list.
+    meta: ContainerID,
+    entity: HistoryEntity,
+    entries: Vec<Entry>,
 }
 
 /// What one commit records about its author.
@@ -572,6 +614,66 @@ pub enum ForeignEdit {
     UnknownRootMaps(usize),
     /// Maps nested this many deep under `meta`.
     DeepContainers(usize),
+    /// Maps nested this many deep under `meta` and removed again in the same commit.
+    RemovedDeepContainers(usize),
+    /// `value` under the last key of `path`, in the maps the keys before it name (made when
+    /// absent) below `place`. With an empty `path`, `value` takes the place of the row itself.
+    Put {
+        place: ForeignPlace,
+        path: &'static [&'static str],
+        value: ForeignValue,
+    },
+    /// The key removed from the row at `place`.
+    Remove {
+        place: ForeignPlace,
+        key: &'static str,
+    },
+    /// A tree node without any key, below the node named or at the top of the tree.
+    BareNode(Option<NodeId>),
+    /// A second tree node holding every plain value of the node's meta map, its `id` included.
+    CopyNode(NodeId),
+    /// The copy [`CopyNode`](Self::CopyNode) makes, below the node named or at the top of the
+    /// tree instead of beside the original.
+    CopyNodeUnder {
+        node: NodeId,
+        parent: Option<NodeId>,
+    },
+    /// The node moved below the node named.
+    MoveNodeUnder { node: NodeId, parent: NodeId },
+    /// `length` tree nodes, each below the one before it and the first below the node named,
+    /// each holding the node's plain values under an `id` of its own.
+    NodeChain { below: NodeId, length: usize },
+}
+
+/// Where a [`ForeignEdit`] writes. Part of the test support, not of the API.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub enum ForeignPlace {
+    /// The metadata map of a node.
+    Node(NodeId),
+    /// The row of the root map named under the key named.
+    Row(&'static str, &'static str),
+    Person(PersonId),
+    Workflow(keel_domain::WorkflowId),
+    Field(keel_domain::FieldId),
+    Peer(PeerId),
+    Meta,
+}
+
+/// What a [`ForeignEdit`] writes. Part of the test support, not of the API.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub enum ForeignValue {
+    Text(&'static str),
+    Number(i64),
+    /// An empty map container.
+    Map,
+    /// An empty list container.
+    List,
+    /// A plain list nested this many levels deep.
+    DeepList(usize),
+    /// A plain list of this many field IDs, as schema version 5 stored the enabled fields.
+    FieldIds(usize),
 }
 
 /// The update a peer `peer` that is not part of the workspace would send after reading `full`
@@ -681,12 +783,8 @@ pub fn foreign_update(
                 .map_err(StoreError::crdt)?;
         }
         ForeignEdit::DeepValue(depth) => {
-            let mut value = loro::LoroValue::from(1);
-            for _ in 0..depth {
-                value = loro::LoroValue::List(loro::LoroListValue::from(vec![value]));
-            }
             doc.get_map("meta")
-                .insert("deep", value)
+                .insert("deep", deep_list(depth))
                 .map_err(StoreError::crdt)?;
         }
         ForeignEdit::UnknownRootMaps(count) => {
@@ -703,6 +801,68 @@ pub fn foreign_update(
             return doc
                 .export(ExportMode::updates(&before))
                 .map_err(StoreError::crdt);
+        }
+        ForeignEdit::RemovedDeepContainers(depth) => {
+            let text = deep_containers_update(peer, depth, message)?;
+            doc.import_json_updates(text.as_str())
+                .map_err(StoreError::crdt)?;
+            doc.get_map("meta").delete("k").map_err(StoreError::crdt)?;
+        }
+        ForeignEdit::Put { place, path, value } => foreign_put(&doc, place, path, value)?,
+        ForeignEdit::Remove { place, key } => {
+            foreign_row(&doc, place)?
+                .delete(key)
+                .map_err(StoreError::crdt)?;
+        }
+        ForeignEdit::BareNode(parent) => {
+            let tree = doc.get_tree(TREE);
+            tree.enable_fractional_index(0);
+            let parent = match parent {
+                Some(parent) => loro::TreeParentId::Node(tree_node(&doc, parent)?),
+                None => loro::TreeParentId::Root,
+            };
+            tree.create(parent).map_err(StoreError::crdt)?;
+        }
+        ForeignEdit::NodeChain { below, length } => {
+            let tree = doc.get_tree(TREE);
+            tree.enable_fractional_index(0);
+            let mut parent = tree_node(&doc, below)?;
+            let meta = tree.get_meta(parent).map_err(StoreError::crdt)?;
+            for at in 0..length {
+                parent = tree
+                    .create(loro::TreeParentId::Node(parent))
+                    .map_err(StoreError::crdt)?;
+                let copy = tree.get_meta(parent).map_err(StoreError::crdt)?;
+                for key in meta.keys() {
+                    if let Some(ValueOrContainer::Value(value)) = meta.get(&key) {
+                        copy.insert(&key, value).map_err(StoreError::crdt)?;
+                    }
+                }
+                copy.insert("id", format!("01890000-0000-7000-9000-{at:012x}"))
+                    .map_err(StoreError::crdt)?;
+            }
+        }
+        ForeignEdit::CopyNode(node) => {
+            let found = tree_node(&doc, node)?;
+            let parent = doc
+                .get_tree(TREE)
+                .parent(found)
+                .ok_or(StoreError::UnknownNode(node))?;
+            foreign_copy(&doc, found, parent)?;
+        }
+        ForeignEdit::CopyNodeUnder { node, parent } => {
+            let parent = match parent {
+                Some(parent) => loro::TreeParentId::Node(tree_node(&doc, parent)?),
+                None => loro::TreeParentId::Root,
+            };
+            foreign_copy(&doc, tree_node(&doc, node)?, parent)?;
+        }
+        ForeignEdit::MoveNodeUnder { node, parent } => {
+            let tree = doc.get_tree(TREE);
+            tree.enable_fractional_index(0);
+            let parent = loro::TreeParentId::Node(tree_node(&doc, parent)?);
+            tree.mov(tree_node(&doc, node)?, parent)
+                .map_err(StoreError::crdt)?;
         }
         ForeignEdit::LongString { character, count } => {
             doc.get_map("meta")
@@ -725,6 +885,102 @@ pub fn foreign_update(
     doc.try_commit_with(options).map_err(StoreError::crdt)?;
     doc.export(ExportMode::updates(&before))
         .map_err(StoreError::crdt)
+}
+
+/// A new tree node under `parent` holding every plain value of the node `found`.
+fn foreign_copy(
+    doc: &loro::LoroDoc,
+    found: loro::TreeID,
+    parent: loro::TreeParentId,
+) -> Result<()> {
+    let tree = doc.get_tree(TREE);
+    tree.enable_fractional_index(0);
+    let meta = tree.get_meta(found).map_err(StoreError::crdt)?;
+    let copy = tree.create(parent).map_err(StoreError::crdt)?;
+    let copy = tree.get_meta(copy).map_err(StoreError::crdt)?;
+    for key in meta.keys() {
+        if let Some(ValueOrContainer::Value(value)) = meta.get(&key) {
+            copy.insert(&key, value).map_err(StoreError::crdt)?;
+        }
+    }
+    Ok(())
+}
+
+/// The root map and key a row of `place` sits under, or `None` for a place that is not a row.
+fn foreign_slot(place: ForeignPlace) -> Option<(&'static str, String)> {
+    match place {
+        ForeignPlace::Node(_) | ForeignPlace::Meta => None,
+        ForeignPlace::Row(root, key) => Some((root, key.to_owned())),
+        ForeignPlace::Person(id) => Some(("people", id.to_string())),
+        ForeignPlace::Workflow(id) => Some(("workflows", id.to_string())),
+        ForeignPlace::Field(id) => Some(("fields", id.to_string())),
+        ForeignPlace::Peer(id) => Some(("peers", id.to_string())),
+    }
+}
+
+/// The map `place` names.
+fn foreign_row(doc: &loro::LoroDoc, place: ForeignPlace) -> Result<loro::LoroMap> {
+    match place {
+        ForeignPlace::Node(node) => doc
+            .get_tree(TREE)
+            .get_meta(tree_node(doc, node)?)
+            .map_err(StoreError::crdt),
+        ForeignPlace::Meta => Ok(doc.get_map("meta")),
+        _ => {
+            let (root, key) = foreign_slot(place).ok_or_else(|| StoreError::crdt("not a row"))?;
+            child_of(&doc.get_map(root), &key)
+        }
+    }
+}
+
+/// The map under `key`, inserted when the key holds none.
+fn child_of(map: &loro::LoroMap, key: &str) -> Result<loro::LoroMap> {
+    match map.get(key) {
+        Some(ValueOrContainer::Container(loro::Container::Map(child))) => Ok(child),
+        _ => map
+            .insert_container(key, loro::LoroMap::new())
+            .map_err(StoreError::crdt),
+    }
+}
+
+fn deep_list(depth: usize) -> loro::LoroValue {
+    let mut value = loro::LoroValue::from(1);
+    for _ in 0..depth {
+        value = loro::LoroValue::List(loro::LoroListValue::from(vec![value]));
+    }
+    value
+}
+
+fn foreign_put(
+    doc: &loro::LoroDoc,
+    place: ForeignPlace,
+    path: &[&str],
+    value: ForeignValue,
+) -> Result<()> {
+    let (map, key) = if let Some((key, above)) = path.split_last() {
+        let mut map = foreign_row(doc, place)?;
+        for step in above {
+            map = child_of(&map, step)?;
+        }
+        (map, (*key).to_owned())
+    } else {
+        let (root, key) = foreign_slot(place).ok_or_else(|| StoreError::crdt("not a row"))?;
+        (doc.get_map(root), key)
+    };
+    match value {
+        ForeignValue::Text(text) => map.insert(&key, text),
+        ForeignValue::Number(number) => map.insert(&key, number),
+        ForeignValue::DeepList(depth) => map.insert(&key, deep_list(depth)),
+        ForeignValue::FieldIds(count) => {
+            let ids: Vec<String> = (0..count)
+                .map(|at| format!("01890000-0000-7000-a000-{at:012x}"))
+                .collect();
+            map.insert(&key, loro::LoroValue::from(ids))
+        }
+        ForeignValue::Map => map.insert_container(&key, loro::LoroMap::new()).map(drop),
+        ForeignValue::List => map.insert_container(&key, loro::LoroList::new()).map(drop),
+    }
+    .map_err(StoreError::crdt)
 }
 
 /// The tree node of `doc` that holds the ID `node`.
@@ -972,11 +1228,12 @@ impl<'a> HistoryWalk<'a> {
         Ok(within)
     }
 
-    /// The two diffs of a commit: its effect on the state before it, and the way back. A commit
-    /// that acts on a container nested too deep is not diffed at all (it is still taken into the
-    /// copy, which the commits after it build on); every other commit is diffed, whatever it
-    /// removes or overwrites (see the module docs for what that costs).
-    fn diffs(&mut self, commit: &Commit) -> Placed<(DiffBatch, DiffBatch)> {
+    /// The two diffs of a commit: its effect on the state before it, and the way back, with the
+    /// commit's last operation. A commit that acts on a container nested too deep is not diffed
+    /// at all (it is still taken into the copy, which the commits after it build on); every other
+    /// commit is diffed, whatever it removes or overwrites (see the module docs for what that
+    /// costs).
+    fn diffs(&mut self, commit: &Commit) -> Placed<(DiffBatch, DiffBatch, Frontiers)> {
         let first = commit.first();
         let end = commit.end()?;
         let last = Frontiers::from(ID::new(first.id.peer, end - 1));
@@ -1001,7 +1258,7 @@ impl<'a> HistoryWalk<'a> {
         let back = diffed
             .diff(&last, &first.deps)
             .map_err(|err| format!("the library cannot diff it: {err}"))?;
-        Ok((forward, back))
+        Ok((forward, back, last))
     }
 
     fn records_of(&mut self, commit: &Commit) -> Vec<HistoryRecord> {
@@ -1013,8 +1270,12 @@ impl<'a> HistoryWalk<'a> {
                 serde_json::Value::Null,
                 reason.into(),
             )),
-            Ok((forward, back)) => {
-                let before: HashMap<&ContainerID, &Diff<'static>> = back.iter().collect();
+            Ok((forward, back, last)) => {
+                let mut around = Around {
+                    back: back.iter().collect(),
+                    first: commit.first().id,
+                    listed: Vec::new(),
+                };
                 // In an order that does not depend on the library's, so that the containers
                 // examined before the limit below are the same wherever the walk runs.
                 let mut containers: Vec<_> = forward.iter().collect();
@@ -1030,32 +1291,16 @@ impl<'a> HistoryWalk<'a> {
                         break;
                     }
                     let mut staged = Vec::new();
-                    match self.describe(
-                        container,
-                        diff,
-                        before.get(container).copied(),
-                        &mut staged,
-                    ) {
+                    match self.describe(container, diff, &mut around, &mut staged) {
                         Ok(()) => {
                             for (entity, changes) in staged {
                                 by_entity.entry(entity).or_default().extend(changes);
                             }
                         }
-                        Err(reason) => {
-                            let mut name = format!("{container:?}");
-                            name.truncate(
-                                name.char_indices()
-                                    .nth(MAX_CONTAINER_NAME)
-                                    .map_or(name.len(), |(at, _)| at),
-                            );
-                            unplaced.push(FieldChange::values(
-                                name,
-                                serde_json::Value::Null,
-                                reason.into(),
-                            ));
-                        }
+                        Err(reason) => unplaced.push(unplaced_container(container, reason)),
                     }
                 }
+                self.tell_listed(&mut around, &last, &mut by_entity, &mut unplaced);
             }
         }
         if !unplaced.is_empty() {
@@ -1102,7 +1347,7 @@ impl<'a> HistoryWalk<'a> {
         &mut self,
         container: &ContainerID,
         diff: &Diff<'static>,
-        back: Option<&Diff<'static>>,
+        around: &mut Around<'_>,
         staged: &mut Vec<(HistoryEntity, Vec<FieldChange>)>,
     ) -> Placed<()> {
         match (self.place(container)?, diff) {
@@ -1117,12 +1362,39 @@ impl<'a> HistoryWalk<'a> {
                 }
             }
             (Place::Row { entity, prefix }, Diff::Map(delta)) => {
-                let old = match back {
+                let old = match around.back.get(container).copied() {
                     Some(Diff::Map(old)) => Some(old),
                     _ => None,
                 };
                 let mut changes = Vec::new();
-                map_changes(delta, old, &prefix, &mut changes)?;
+                let entries = match entity {
+                    HistoryEntity::Node(_) if prefix == FIELD_STATES => field_entries(delta, old),
+                    _ => None,
+                };
+                match entries {
+                    None => map_changes(delta, old, &prefix, &mut changes)?,
+                    Some(entries)
+                        if entries
+                            .iter()
+                            .all(|(_, was, is)| was.is_some() && is.is_some()) =>
+                    {
+                        enabled_field_changes(&entries, None, None, &mut changes)?;
+                    }
+                    Some(entries) => {
+                        let path = self.doc.doc.get_path_to_container(container);
+                        // The second step of a path into the tree is the node's metadata map.
+                        let Some((meta, _)) = path.as_ref().and_then(|path| path.get(1)) else {
+                            return Err("it has no place in the document".to_owned());
+                        };
+                        around.listed.push(Listed {
+                            container: container.clone(),
+                            meta: meta.clone(),
+                            entity,
+                            entries,
+                        });
+                        return Ok(());
+                    }
+                }
                 staged.push((entity, changes));
             }
             (Place::Row { entity, prefix }, Diff::Text(deltas)) => {
@@ -1136,6 +1408,83 @@ impl<'a> HistoryWalk<'a> {
             _ => return Err("a kind of change history does not know".to_owned()),
         }
         Ok(())
+    }
+
+    /// Tells the changes of `field_states` that need the list `field_ids` of their node, a value
+    /// of the node's metadata map. A side of the list the commit did not write is not in its
+    /// diffs: it is what the commit left, so the state the diffs are taken on is read, checked
+    /// out at the commit when that state holds later or concurrent ones. That is done once for
+    /// all the nodes of a commit. Before the commit that creates a node there is no list, and no
+    /// way back to one in the diffs either.
+    fn tell_listed(
+        &self,
+        around: &mut Around<'_>,
+        last: &Frontiers,
+        by_entity: &mut BTreeMap<HistoryEntity, Vec<FieldChange>>,
+        unplaced: &mut Vec<FieldChange>,
+    ) {
+        let listed = std::mem::take(&mut around.listed);
+        if listed.is_empty() {
+            return;
+        }
+        let diffed = self.replay.as_ref().unwrap_or(&self.doc.doc);
+        let elsewhere = diffed.oplog_frontiers() != *last;
+        let reached = if elsewhere {
+            diffed
+                .checkout(last)
+                .map_err(|err| format!("the library cannot check it out: {err}"))
+        } else {
+            Ok(())
+        };
+        let lists: Vec<Placed<Option<ValueOrContainer>>> = listed
+            .iter()
+            .map(|change| {
+                reached.clone()?;
+                match diffed.get_container(change.meta.clone()) {
+                    Some(Container::Map(node)) => Ok(node.get("field_ids")),
+                    _ => Err("its node has no metadata map".to_owned()),
+                }
+            })
+            .collect();
+        // The state was at its latest version before, so the library has no reason to refuse to
+        // return to it; if it does, these changes are listed as unplaced.
+        let restored = if elsewhere {
+            diffed
+                .try_checkout_to_latest()
+                .map_err(|err| format!("the library cannot check it out again: {err}"))
+        } else {
+            Ok(())
+        };
+        let mut left_out = 0;
+        for (change, list) in listed.into_iter().zip(lists) {
+            let told = restored.clone().and(list).and_then(|after| {
+                // The metadata map of a node is named by the operation that created the node.
+                let created = matches!(&change.meta, ContainerID::Normal { peer, counter, .. }
+                    if *peer == around.first.peer && *counter >= around.first.counter);
+                let before = if created {
+                    None
+                } else {
+                    list_on(around.back.get(&change.meta).copied(), after.as_ref())
+                };
+                let mut changes = Vec::new();
+                enabled_field_changes(&change.entries, before, after.as_ref(), &mut changes)?;
+                Ok(changes)
+            });
+            match told {
+                Ok(changes) => by_entity.entry(change.entity).or_default().extend(changes),
+                Err(reason) if unplaced.len() < MAX_UNPLACED_CONTAINERS => {
+                    unplaced.push(unplaced_container(&change.container, reason));
+                }
+                Err(_) => left_out += 1,
+            }
+        }
+        if left_out > 0 {
+            unplaced.push(FieldChange::values(
+                "\u{2026}",
+                serde_json::Value::Null,
+                format!("{left_out} more containers were not described").into(),
+            ));
+        }
     }
 
     fn node_of(&self, tree_id: loro::TreeID) -> Placed<NodeId> {
@@ -1327,6 +1676,17 @@ impl Iterator for HistoryWalk<'_> {
     }
 }
 
+/// The change that lists a container history cannot describe, with why.
+fn unplaced_container(container: &ContainerID, reason: String) -> FieldChange {
+    let mut name = format!("{container:?}");
+    name.truncate(
+        name.char_indices()
+            .nth(MAX_CONTAINER_NAME)
+            .map_or(name.len(), |(at, _)| at),
+    );
+    FieldChange::values(name, serde_json::Value::Null, reason.into())
+}
+
 /// A root map of rows holds nothing but the rows' containers.
 fn ensure_only_rows(delta: &MapDelta<'_>) -> Placed<()> {
     for (key, new) in &delta.updated {
@@ -1349,11 +1709,6 @@ fn history_json(value: &LoroValue, depth: usize, budget: &mut usize) -> Placed<s
             "a value nested deeper than {MAX_HISTORY_VALUE_DEPTH} levels"
         ));
     }
-    let too_large = || {
-        format!(
-            "a value larger than {MAX_HISTORY_VALUE_SIZE} (nodes plus bytes of strings and keys)"
-        )
-    };
     let cost = 1 + match value {
         LoroValue::String(text) => text.len(),
         _ => 0,
@@ -1403,7 +1758,7 @@ fn history_json(value: &LoroValue, depth: usize, budget: &mut usize) -> Placed<s
 
 /// The containers an operation creates, which are inside the container it is on: a container put
 /// in a map or a list, or the metadata map of a tree node.
-fn created_by(content: &JsonOpContent) -> Vec<ContainerID> {
+pub(crate) fn created_by(content: &JsonOpContent) -> Vec<ContainerID> {
     let container = |value: &LoroValue| match value {
         LoroValue::Container(id) => Some(id.clone()),
         _ => None,
@@ -1489,6 +1844,113 @@ fn map_changes(
     Ok(())
 }
 
+/// What `field_ids` holds on the side a diff of a node's metadata map leads to: what the diff
+/// writes there, or, when it does not write the list, `otherwise`.
+fn list_on<'a>(
+    diff: Option<&'a Diff<'_>>,
+    otherwise: Option<&'a ValueOrContainer>,
+) -> Option<&'a ValueOrContainer> {
+    match diff {
+        Some(Diff::Map(delta)) => delta
+            .updated
+            .get("field_ids")
+            .map_or(otherwise, Option::as_ref),
+        _ => otherwise,
+    }
+}
+
+/// The fields a stored `field_ids` value names. The commit that is being described need not hold
+/// the list, so what is done with it does not grow with it: a list over
+/// [`MAX_HISTORY_VALUE_SIZE`] (itself, its entries and the bytes of those that are text) is
+/// refused, having been read only that far and with no entry parsed.
+fn named_fields(value: Option<&ValueOrContainer>) -> Placed<HashSet<FieldId>> {
+    let Some(ValueOrContainer::Value(LoroValue::List(ids))) = value else {
+        return Ok(HashSet::new());
+    };
+    let mut budget = MAX_HISTORY_VALUE_SIZE - 1;
+    for entry in ids.iter() {
+        let cost = 1 + entry_text(entry).map_or(0, str::len);
+        budget = budget
+            .checked_sub(cost)
+            .ok_or_else(|| format!("the list field_ids of its node is {}", too_large()))?;
+    }
+    Ok(ids
+        .iter()
+        .filter_map(|entry| entry_text(entry)?.parse().ok())
+        .collect())
+}
+
+/// The text of one entry of a stored list.
+fn entry_text(entry: &LoroValue) -> Option<&str> {
+    #[cfg(test)]
+    tests::LIST_ENTRIES_READ.with(|read| read.set(read.get() + 1));
+    match entry {
+        LoroValue::String(text) => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+/// The entries a commit wrote in a project's `field_states` map, by key, or `None` for a map
+/// that holds anything but text and `false`, which is then told as it is stored.
+fn field_entries(delta: &MapDelta<'_>, old: Option<&MapDelta<'_>>) -> Option<Vec<Entry>> {
+    // `Some(None)` for a key without a value, `None` for a value of another shape.
+    let entry = |value: Option<&ValueOrContainer>| match value {
+        None => Some(None),
+        Some(ValueOrContainer::Value(LoroValue::String(_))) => Some(Some(true)),
+        Some(ValueOrContainer::Value(LoroValue::Bool(false))) => Some(Some(false)),
+        Some(_) => None,
+    };
+    let mut keys: Vec<_> = delta.updated.iter().collect();
+    keys.sort_by(|a, b| a.0.cmp(b.0));
+    keys.into_iter()
+        .map(|(key, new)| {
+            let before = old
+                .and_then(|old| old.updated.get(key))
+                .and_then(Option::as_ref);
+            Some((key.to_string(), entry(before)?, entry(new.as_ref())?))
+        })
+        .collect()
+}
+
+/// The changes of a project's `field_states` map as the fields it enables and disables: one
+/// `field_ids.<field>` per field, `true` for enabled and `null` for not, like a member of a set.
+/// Each side of a commit reads as the field's entry there or, without one, as whether the list
+/// `field_ids` named the field there (`list_before`, `list_after`); a field that reads alike on
+/// both is no change, whatever the commit wrote. A list is read only for a side some field has no
+/// entry on.
+fn enabled_field_changes(
+    entries: &[Entry],
+    list_before: Option<&ValueOrContainer>,
+    list_after: Option<&ValueOrContainer>,
+    changes: &mut Vec<FieldChange>,
+) -> Placed<()> {
+    let listed_before =
+        named_fields(list_before.filter(|_| entries.iter().any(|(_, was, _)| was.is_none())))?;
+    let listed_after =
+        named_fields(list_after.filter(|_| entries.iter().any(|(_, _, is)| is.is_none())))?;
+    for (key, was, is) in entries {
+        let field = key.parse::<FieldId>().ok();
+        let named = |list: &HashSet<FieldId>| field.is_some_and(|field| list.contains(&field));
+        let was = was.unwrap_or_else(|| named(&listed_before));
+        let is = is.unwrap_or_else(|| named(&listed_after));
+        if was != is {
+            let member = |enabled: bool| {
+                if enabled {
+                    serde_json::Value::Bool(true)
+                } else {
+                    serde_json::Value::Null
+                }
+            };
+            changes.push(FieldChange::values(
+                format!("field_ids.{key}"),
+                member(was),
+                member(is),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The change of a text or a list that gained `added` and lost `removed`; none when it did not
 /// change.
 fn sized(field: &str, added: usize, removed: usize) -> Vec<FieldChange> {
@@ -1533,9 +1995,75 @@ fn list_size(items: &[ListDiffItem]) -> (usize, usize) {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::collections::HashMap;
 
+    use keel_domain::{FixedClock, SeededIdSource};
+
     use super::*;
+
+    thread_local! {
+        /// How many entries of stored lists this thread has looked at.
+        pub(super) static LIST_ENTRIES_READ: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn numbered(n: usize) -> String {
+        format!("01900000-0000-7000-8000-{n:012x}")
+    }
+
+    /// A document whose one node has a `field_ids` list of `length` fields, after which
+    /// `commits` commits each give another field its first entry.
+    fn with_field_list(length: usize, commits: usize) -> WorkspaceDoc {
+        let mut doc = WorkspaceDoc::new(
+            numbered(1).parse().unwrap(),
+            &SeededIdSource::new(7),
+            &FixedClock::new(Timestamp::from_millis(1_760_000_000_000)),
+        )
+        .unwrap();
+        let other = loro::LoroDoc::new();
+        other.import(&doc.export_snapshot().unwrap()).unwrap();
+        let held = other.oplog_vv();
+        let tree = other.get_tree(TREE);
+        tree.enable_fractional_index(0);
+        let meta = tree.get_meta(tree.create(None).unwrap()).unwrap();
+        meta.insert("id", numbered(2)).unwrap();
+        let list: Vec<String> = (0..length).map(|n| numbered(1_000_000 + n)).collect();
+        meta.insert("field_ids", LoroValue::from(list)).unwrap();
+        other.set_next_commit_message("list");
+        other.commit();
+        for n in 0..commits {
+            meta.ensure_mergeable_map(FIELD_STATES)
+                .unwrap()
+                .insert(&numbered(n), "80")
+                .unwrap();
+            other.set_next_commit_message(&n.to_string());
+            other.commit();
+        }
+        let update = other.export(ExportMode::updates(&held)).unwrap();
+        doc.import(&update).unwrap();
+        doc
+    }
+
+    #[test]
+    fn a_long_field_list_is_read_no_further_than_the_value_limit_for_each_commit() {
+        // The list, then one node and 36 bytes for each ID: one entry more than fits.
+        let read_of_one = (MAX_HISTORY_VALUE_SIZE - 1) / 37 + 1;
+        for length in [10_000, 100_000] {
+            let doc = with_field_list(length, 20);
+            LIST_ENTRIES_READ.with(|read| read.set(0));
+            let unplaced = doc
+                .history_walk()
+                .unwrap()
+                .map(Result::unwrap)
+                .filter(|record| record.entity == HistoryEntity::Unplaced)
+                .flat_map(|record| record.changes)
+                .filter(|change| change.new.to_string().contains("the list field_ids"))
+                .count();
+            assert_eq!(unplaced, 20, "{length}");
+            let read = LIST_ENTRIES_READ.with(Cell::get);
+            assert_eq!(read, 20 * read_of_one, "{length}");
+        }
+    }
 
     fn map(entries: impl IntoIterator<Item = (String, LoroValue)>) -> LoroValue {
         LoroValue::from(entries.into_iter().collect::<HashMap<_, _>>())

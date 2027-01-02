@@ -2,9 +2,9 @@ import type { ReactElement } from "react";
 import { PriorityMark } from "@/components/marks";
 import {
   Select,
+  SelectBareTrigger,
   SelectItem,
   SelectPopup,
-  SelectPrimitive,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -54,7 +54,7 @@ export function PriorityEditor({
       value={value ?? NONE}
     >
       {trigger ? (
-        <SelectPrimitive.Trigger render={trigger} />
+        <SelectBareTrigger render={trigger} />
       ) : (
         <SelectTrigger aria-label="Priority">
           <SelectValue />

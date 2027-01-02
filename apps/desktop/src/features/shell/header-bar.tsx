@@ -28,7 +28,7 @@ type Parent = { name: string; to: LinkProps["to"]; params?: Record<string, strin
  * Where a route says what the header bar shows (docs/design.md section 6.1): the page's name, the
  * last part of the breadcrumb, and an element its page-level actions are drawn into.
  */
-type Page = {
+type NamedPage = {
   name: string;
   /** The page this one belongs to, drawn as a link between the workspace and the name. */
   parent?: Parent;
@@ -38,14 +38,19 @@ type Page = {
   control?: ReactNode;
 };
 
+/** A named page, or one that draws the rest of the breadcrumb itself with `PageTrail`. */
+type Page = NamedPage | { trail: true };
+
 type HeaderBarContextValue = {
   setPage: (page: Page | null) => void;
   actionsSlot: HTMLElement | null;
+  trailSlot: HTMLElement | null;
 };
 
 const HeaderBarContext = createContext<HeaderBarContextValue>({
   setPage: () => {},
   actionsSlot: null,
+  trailSlot: null,
 });
 
 const BAR = "flex h-11 shrink-0 items-center gap-2 border-b px-3";
@@ -70,16 +75,19 @@ function SidebarToggle() {
 
 /**
  * The bar every route renders: the sidebar toggle, the breadcrumb (workspace, then the page a
- * route names with `PageHeader`) and the slot for the actions a route draws with `HeaderActions`.
+ * route names with `PageHeader` or draws with `PageTrail`) and the slot for the actions a route
+ * draws with `HeaderActions`.
  */
 function HeaderBar({
   workspaceName,
   page,
   onActionsSlot,
+  onTrailSlot,
 }: {
   workspaceName: string;
   page: Page | null;
   onActionsSlot: (element: HTMLElement | null) => void;
+  onTrailSlot: (element: HTMLElement | null) => void;
 }) {
   return (
     <header className={BAR} data-slot="header-bar">
@@ -91,7 +99,12 @@ function HeaderBar({
               {workspaceName}
             </span>
           </BreadcrumbItem>
-          {page ? (
+          {page && "trail" in page ? (
+            <>
+              <BreadcrumbSeparator />
+              <BreadcrumbItem className="min-w-0 flex-1 gap-2" ref={onTrailSlot} />
+            </>
+          ) : page ? (
             <>
               {page.parent ? (
                 <>
@@ -139,10 +152,16 @@ export function HeaderBarFrame({
 }) {
   const [page, setPage] = useState<Page | null>(null);
   const [actionsSlot, setActionsSlot] = useState<HTMLElement | null>(null);
-  const value = useMemo(() => ({ setPage, actionsSlot }), [actionsSlot]);
+  const [trailSlot, setTrailSlot] = useState<HTMLElement | null>(null);
+  const value = useMemo(() => ({ setPage, actionsSlot, trailSlot }), [actionsSlot, trailSlot]);
   return (
     <HeaderBarContext.Provider value={value}>
-      <HeaderBar onActionsSlot={setActionsSlot} page={page} workspaceName={workspaceName} />
+      <HeaderBar
+        onActionsSlot={setActionsSlot}
+        onTrailSlot={setTrailSlot}
+        page={page}
+        workspaceName={workspaceName}
+      />
       {children}
     </HeaderBarContext.Provider>
   );
@@ -189,6 +208,19 @@ export function PageHeader({
     return () => setPage(null);
   }, [setPage, name, heading, control, parentName, parentTo, parentParams]);
   return null;
+}
+
+/**
+ * Draws `children` as the breadcrumb after the workspace, for a page whose path is not a name and
+ * at most one page above it, for as long as the route renders it. The page draws its own heading.
+ */
+export function PageTrail({ children }: { children: ReactNode }) {
+  const { setPage, trailSlot } = useContext(HeaderBarContext);
+  useLayoutEffect(() => {
+    setPage({ trail: true });
+    return () => setPage(null);
+  }, [setPage]);
+  return trailSlot ? createPortal(children, trailSlot) : null;
 }
 
 /** Draws `children` on the right of the header bar, for as long as the route renders it. */

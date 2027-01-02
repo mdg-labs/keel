@@ -136,9 +136,10 @@ function ChildRow({
 }
 
 /**
- * The items under an item, in the tree's order, as rows under a "Sub-items" section header: each
- * opens in the panel and moves up or down among its siblings, and the header's add action opens
- * the create dialog for the kind of item the hierarchy allows under this one (a subtask has none).
+ * The items under an item, in the tree's order, as rows under a "Sub-items" section header that
+ * says how many of them are done: each opens in the panel and moves up or down among its siblings,
+ * and the header's add action opens the create dialog for the kind of item the hierarchy allows
+ * under this one (a subtask has none).
  */
 export function ChildrenSection({
   detail,
@@ -149,7 +150,7 @@ export function ChildrenSection({
 }) {
   const parent = detail.node;
   const children = useCoreQuery({ type: "list_children", parent: parent.id }, "items");
-  const { statuses, people } = useDetailLookups(detail.project);
+  const { statuses, people, loaded } = useDetailLookups(detail.project);
   const { run, errors, pending } = useItemEdits();
   const readOnly = useReadOnly();
   const [adding, setAdding] = useState(false);
@@ -173,9 +174,7 @@ export function ChildrenSection({
         </div>
       </Delayed>
     );
-  } else if (children.data.rows.length === 0) {
-    body = <p className="px-2 py-1 text-muted-foreground text-ui">No child items</p>;
-  } else {
+  } else if (children.data.rows.length > 0) {
     const rows = children.data.rows;
     body = (
       <ul className="flex flex-col divide-y">
@@ -203,6 +202,15 @@ export function ChildrenSection({
     );
   }
 
+  // Which status is done is known only from the workflow, so nothing is counted before it is read.
+  let progress: string | undefined;
+  if (loaded && children.isSuccess && children.data.rows.length > 0) {
+    const done = children.data.rows.filter(
+      (row) => statuses.find((candidate) => candidate.id === row.shown_status)?.category === "done",
+    ).length;
+    progress = `${done} of ${children.data.rows.length} done`;
+  }
+
   return (
     <PanelSection
       action={
@@ -210,7 +218,7 @@ export function ChildrenSection({
           <PanelSectionAdd disabled={readOnly} label="Add child" onClick={() => setAdding(true)} />
         ) : null
       }
-      count={children.isSuccess ? children.data.rows.length : undefined}
+      count={progress}
       title="Sub-items"
     >
       {body}

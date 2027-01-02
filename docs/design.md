@@ -143,7 +143,7 @@ A 4 px grid. The sizes that recur:
 | Default control (forms, dialogs) | 32 px high |
 | Chip | 22 px high |
 | Icon | 14 px in rows, cards, chips and toolbars; 16 px in the sidebar and in empty states' buttons |
-| Avatar | 20 px in rows and cards; 24 px in the detail panel |
+| Avatar | 20 px in rows, cards and chips, those of the detail panel included; no surface uses the 24 px large size |
 | Card padding | 12 px; gap between cards 6 px; gap between lanes 12 px |
 | Pane padding | 0 for lists and boards (they run edge to edge); 32 px for reading pages (settings) |
 | Radius | 6 px controls and chips, 8 px cards and inputs, 10 px popups and dialogs, 12 px lanes |
@@ -295,18 +295,160 @@ people, fields, workflows and deleted things are rows.
 
 ### 6.5 Detail panel
 
-- A side panel 720 px wide; from a window width of 1280 px it has two columns: the content on the
-  left and a 256 px **properties rail** on the right. Narrower, the properties sit above the
-  content.
-- Its header bar: project and key as a breadcrumb (the key copies on click), then actions and close.
+- A side panel 720 px wide, and the whole window when that is narrower, in **one column** at every
+  window width: there is no properties rail.
+- The view behind the panel stays readable: its backdrop dims it with 32% black and does not blur
+  it. Other drawers and dialogs keep their own backdrop.
+- Its header bar: the path to the item as a breadcrumb (the project, the items above, then the key),
+  then actions and close. Each crumb opens what it names, and the key copies on click; the key never
+  wraps or truncates.
+- The actions are, from the left, the item actions menu ("…") and **"Open as page"**, a ghost icon
+  button with a full-screen icon that opens the item's page (6.13); close is after them. The
+  button's tooltip shows its shortcut, Alt and Enter, which works while the focus is in the panel,
+  also in one of its fields, and not while a menu, a list or a dialog above the panel is open. What
+  was typed in the field that had the focus is sent, as when the panel is closed.
+- A path too long for the bar keeps the project and the direct parent and collapses the crumbs
+  between them into one "…" crumb whose menu lists them. What still does not fit truncates, and is
+  full in its tooltip.
+- **The breadcrumb is where the parent is shown and changed**; the content has no parent field.
+  - A chevron next to the direct parent's crumb opens a menu: "Change parent…", which opens the
+    parent picker in a popover at the breadcrumb, and for an item under another item "Move to the
+    top of <project>", disabled with its reason where the hierarchy does not allow that. The item
+    actions menu offers "Move to…", with the same picker.
+  - A moved item goes to the end of its new parent's children. A refusal of the core is shown in
+    one line under the header bar, and the path stays the one the item has.
+  - In a read-only workspace the crumbs still open what they name and the moving entries are
+    disabled.
 - The title is a borderless field in Item title size.
-- A property is a row: label in Small, muted, 96 px wide; value as a ghost button 28 px high that
-  opens its editor. An empty value reads "None" in muted text. Custom fields are properties like
-  the built-in ones.
-- Sections (Description, Sub-items, and others) start with a 28 px section header: Title-weight UI
-  text and the section's add action.
+- Under the title is one row of **chips** (5.3) for the key properties, in this order: status,
+  priority, assignees, start date, due date. Each is a button and a tab stop that opens the
+  property's editor, and the row wraps where it does not fit.
+  - An unset property reads as its name in muted text ("Priority", "Due date"), as in the "New
+    item" dialog (6.7).
+  - Status and priority carry their marks (5.1, 5.2). Assignees are the avatar stack, 20 px in the
+    chip, and the name, or how many there are. The dates have the dialog's two icons and are
+    written as in section 9; an overdue due date uses `--overdue`.
+  - A refusal of the core is one line under the row, and the chip it is about is marked invalid. In
+    a read-only workspace the chips are disabled.
+  - The alerts of the item's markers (section 5) follow the row.
+- The content is two tabs, "Details" and "History". Details holds the sections in this order:
+  Description, Sub-items, Dependencies, Attachments, Fields.
+- Sections start with a 28 px section header: Title-weight UI text, an optional count and the
+  section's add action.
+  - A section with nothing in it is its header line with its add action and nothing else: no line
+    that says it is empty, and no count of zero.
+  - "Sub-items" says in its header how many of the items are done ("1 of 4 done") once there is at
+    least one.
+  - "Dependencies" shows its "Depends on" and "Blocks" groups only when they hold something.
+- **Description** has two states: rendered, and being edited as Markdown source.
+  - Rendered, the Markdown is formatted, in Body size, with none of its marks: headings (weight
+    600), emphasis, strikethrough, lists, numbered and task lists (their boxes only show), quotes,
+    code, tables and rules. Raw HTML is shown as text. No image is loaded: a picture is named, and
+    linked where its address can be opened.
+  - A link opens in the system's browser, and is a link only for an `http://` or `https://`
+    address the app may hand to it; any other address is written out after the link's words. A link
+    whose words are not its destination, with or without the scheme, has the destination after them,
+    muted, and it is the link's tooltip. The destination is written as the browser reads it, in
+    ASCII: a host in punycode, other such characters percent-encoded, no user name. A link inside
+    the words of a link is words only, so one click or Enter opens one address.
+  - The rendered text holds none of the characters that set a text direction (the Unicode
+    bidirectional controls), whether written as they are or as references, and a paragraph or line
+    separator is a space. Blocks run left to right, and letters of a right-to-left script read right
+    to left within them. A link's words and the destination written after them are one piece, laid
+    out left to right, words first, also in a right-to-left sentence; nothing else is drawn inside
+    it, and a line break in the words of a link is a space. A piece that does not fit on what is
+    left of a line moves to the next one, and one longer than a line has its lines to itself.
+  - A description that would cost too much to format shows its source: more than 15,000 characters
+    (about 2,500 words), too many table cells, elements or levels of nesting, or too much emphasis
+    or quoting without a blank line.
+  - A click on the text or Enter on it opens the editor with the source, with the caret where the
+    click was when that can be told, and so does "Edit description", the section header's action.
+    Leaving the editor or Esc in it brings the rendered text back; after Esc the focus is on it,
+    and the next Esc closes the panel. The editor stays in place of the rendered text while it
+    holds text that will not be saved as things are: its save failed, or the workspace turned
+    read-only before it was sent.
+  - An empty description reads "Add a description. Markdown is supported." in muted text and
+    opens the editor the same way: the one section that says it is empty. In a read-only workspace
+    the rendered text does not open, and an empty description is the header alone.
+- **Fields** holds the custom fields and, after them, one line that says who created and who last
+  updated the item. A field is a property row: label in Small, muted, 96 px wide; value as a ghost
+  button 28 px high that opens its editor, or a field typed in place. An empty value reads "None"
+  in muted text. The rows are in two columns where the section is 512 px wide or more.
+  - A label wider than its column wraps, inside a word where the word alone is wider: it is never
+    cut and never reaches the value.
+  - A field's value is one quiet control. All values start at one left edge, the text of a ghost
+    button's; a chip or a checkbox starts there too. A refusal of the core is one line under the
+    row, and the control is marked invalid. In a read-only workspace the controls are disabled, and
+    a text field is read-only.
+  - **Text**: a field typed in place. Enter or leaving it sends, Esc puts the held text back.
+  - **Number** and **URL**: a ghost value that becomes a field on activation. Enter or leaving it
+    sends, Esc sends nothing; Enter and Esc give the focus back to the value. A number has no
+    stepper buttons; the arrow keys step it.
+  - A URL is shown without `https://` (another scheme is shown), and its row takes both columns.
+    One that does not fit is cut in the middle: the path gives way before the host, and the end
+    stays. A host that does not fit either is cut at its start, never at its end, which says whose
+    site it is. The tooltip has the whole address. A ghost icon button beside the value opens an
+    `http` or `https` address in the browser; while an edit of the address is saved it opens
+    nothing and can still be focused.
+  - **Date**: the calendar. **Single select**: the list of options, "None" first.
+  - **Multi select**: the chosen options as chips (5.3), which wrap. It opens a list of the
+    options with a check on each chosen one; the row itself does not list them.
+  - **Person**: a field typed in place that lists the people, without a chevron; its clear button
+    shows on hover and focus.
+  - **Checkbox**: one checkbox, with "None" beside it while it is not set. While it is set, the
+    row's "…" button (on hover and focus) has "Clear value", which makes it not set again.
+- **Loading** (6.9): skeletons of the title, the chip row and the description.
 - History is a timeline: a small icon per entry, who, what changed, when (relative, exact on
-  hover), Small and muted except for the names and values.
+  hover), Small and muted except for the names and values. The Activity page draws the same
+  entries, each with what it is about.
+  - The icon tells the kind of change: created, edited, moved, status, people, attachment,
+    dependency, deleted or restored.
+  - An entry says what happened once. A change of one property is one line ("Priority: urgent →
+    high"). What the command did ("Created the item", "Removed an attachment") is said only where
+    it adds something to the changes under it.
+  - A creation reads "Created the item" and lists the values a person set, not the item's ID, key,
+    kind or place.
+  - An edit of the description reads "Edited the description", with the size of the change muted.
+  - A project's item counter is never shown: not as a line of an entry, and the entry a new item
+    leaves on its project, which tells of nothing else, is not listed, so one creation is one
+    entry. The history the core answers holds it, so while older entries are left to load, the
+    Activity page gives their total as an upper bound ("Showing 13 of up to 30").
+  - A dependency names both its items by key and title, predecessor first, each a link that opens
+    the item (a deleted or hidden one is text). Where the loaded history does not hold the two
+    items, the entry names none.
+- **Attachments** are a section of the content, under the dependencies: the section header with
+  the name, the count and the add action ("Add attachment", which opens the system's file dialog
+  for one or more files), then one row for each file, separated by hairlines.
+  - A row is a file icon (14 px, muted), the file name in UI size, which truncates and is full in
+    its tooltip, and under it one line in Small, muted: the size, who added it and when (relative
+    within a week, the exact time on hover). The row is as tall as its two lines need.
+  - Its actions are ghost icon buttons, 28 px, at the right, which appear on hover and on keyboard
+    focus: "Open", "Save as…" and "Remove". Remove runs at once and offers Undo in a toast; the
+    focus moves to the next row.
+  - Open opens a copy of the file with the system's default program, and only for a file that
+    program shows or plays, judged by the last ending of the name, in any case:
+    - documents: `.csv`, `.docx`, `.json`, `.log`, `.md`, `.odp`, `.ods`, `.odt`, `.pdf`,
+      `.pptx`, `.rtf`, `.tsv`, `.txt`, `.xlsx`, but no HTML, SVG or Microsoft Office format that can
+      hold a macro;
+    - pictures: `.bmp`, `.gif`, `.heic`, `.jpeg`, `.jpg`, `.png`, `.tif`, `.tiff`, `.webp`;
+    - audio and video: `.avi`, `.flac`, `.m4a`, `.m4v`, `.mkv`, `.mov`, `.mp3`, `.mp4`, `.ogg`,
+      `.wav`, `.webm`;
+    - archives: `.7z`, `.zip`.
+
+    Every other file is for "Save as…" only, one without an ending included: the system may run
+    it. Open then starts nothing, and a toast names the file and the type and points to "Save
+    as…". The rule holds for every attachment, whoever added it and wherever, and the shell
+    enforces it on the name the copy would have, so `invoice.pdf.exe` and `setup.exe. ` are both
+    `.exe` files.
+  - Files dropped anywhere on the panel are attached. While files are over the panel it is outlined
+    with `--brand-ring` and says "Drop files to attach".
+  - A file the workspace no longer holds keeps its row, says "File missing from the workspace" in
+    `--warning-foreground` in place of the size, and has Open and Save as… disabled.
+  - A file that cannot be attached, opened or saved is a toast with the file's name and the core's
+    reason.
+  - **States (6.9).** Empty: the header alone. Loading: after 200 ms, skeletons in the
+    shape of rows. Error: "The attachments could not be loaded", the message and "Try again". In a
+    read-only workspace the add action and Remove are disabled and files cannot be dropped.
 
 ### 6.6 Settings
 
@@ -327,7 +469,7 @@ gets drag and drop.
   about the whole action, or about no single field, stays until the next submit.
 - The shortcuts dialog (`?`) lists every shortcut under headings: the actions that have one, in the
   order they are registered, then the keys of the list and of the board and the ones other parts
-  handle (Ctrl K, Ctrl B, Ctrl Z, Esc in the panel). A shortcut is its keys as shortcut hints; a sequence shows "then"
+  handle (Ctrl K, Ctrl B, Ctrl Z, Esc and Alt Enter in the panel, Shift Enter in the palette). A shortcut is its keys as shortcut hints; a sequence shows "then"
   between its keys, and a second way to press it "or". The focus starts on the dialog, and Esc
   closes it.
 - "New item" leads with the title field in Item title size; the properties are a row of chips;
@@ -351,11 +493,25 @@ gets drag and drop.
   When writing the tasks reported an error, the dialog stays and shows, as an error (6.9) in place
   of its content and with only "Close", either how many tasks were created all the same and what
   failed, or that it cannot be told whether they were created.
+- A change whose write reported an error after it was made counts as made: what follows a success
+  happens, Undo takes it back, and a warning toast "The change was made, but saving it failed" gives
+  the reason. When it cannot be told whether a change was made, an error toast "It is not known
+  whether the change was made" (or one that names the change) says so, and no other message says
+  that it was not made. A dialog or a one-line field that would add a second thing if it were sent
+  again closes or empties, and Undo and Redo forget what was done before. Both toasts stay until
+  their "Dismiss" is pressed.
+- A description that was not saved, or may not have been, by the time its section is gone is
+  offered in a toast that names the item and stays until it is dismissed. Its action is "Copy
+  text", and "Dismiss" once the text is copied, or from the start when the text is empty. Nothing is
+  said of it while its save is still being made.
 - An undo or redo that runs for more than half a second, such as that of a large import, shows a
   loading toast, "Undoing…" or "Redoing…", until it is answered.
-- A toast is a one-line title with an icon for its kind, at most one further line that gives a
-  reason, and at most one action. Refusals of the core are shown where the user acted when there is
-  such a place, and as a toast otherwise.
+- A toast is a title with an icon for its kind, at most one further line that gives a reason, and
+  at most one action. The title is never cut: it wraps to as many lines as it needs, so a name or an
+  item key in it shows without a hover, and a long one leaves the action inside the toast. A title
+  taller than 40 % of the window's height, such as one with a very long field name, scrolls. The
+  reason is one line, truncated, full in the tooltip. Refusals of the core are shown where the user
+  acted when there is such a place, and as a toast otherwise.
 
 ### 6.8 Controls
 
@@ -363,6 +519,14 @@ gets drag and drop.
 - An icon-only button always has a tooltip naming it and showing its shortcut if it has one.
 - Toolbar controls are ghost, 28 px; one with an active setting shows a small count.
 - Switching between two or three views of the same thing uses the segmented control.
+- A **closed select** (a status, a priority, a custom field and every other select) takes no
+  typeahead: a letter, digit or sign typed while its button has the focus changes nothing, where
+  the platform's own select would jump to a match. Enter, Space and the up and down arrows open the
+  list, and typing in the open list moves the highlight. For the app's shortcuts (`C`, `?`, `/`, and
+  `G` then a view's letter) a closed select is a button, not a text field: they are heard on it
+  where they are heard on any button, such as on the item page, in a row of the list and on the
+  search page, and not in the detail panel, a dialog or a popover, which keep their keys. On the item
+  page no view is open, so a `G` sequence does nothing there.
 
 ### 6.9 Empty, loading, error
 
@@ -385,6 +549,14 @@ anywhere, also from a field, and closes it again, but not while an update is dow
 installing, when nothing that takes input opens over its dialog; the sidebar's button (6.2) opens
 it too. Esc closes it, and focus returns to what had it before.
 
+- Opened while a panel, a dialog or a menu is closing, it does not give the focus back into what
+  closes: the focus goes to what had it before that one opened. After a panel that a click on the
+  row opened, or that the palette opened for a chosen item, it goes to the item's row (on the
+  board its card, on the calendar its chip), and where the view does not draw the item, to where
+  the view's keys start.
+- Where what had the focus is gone, it goes to where the view's keys start: the list's row that
+  holds the tab stop, a board's first card, the day of the calendar or the row of the Gantt chart
+  that holds the tab stop, and the search field on the search page.
 - The search field is at the top (search icon, placeholder "Search items or run a command", focused
   when the palette opens), the list is under it, and a footer line of shortcut hints, in Small,
   muted, closes it: up and down arrows "Move", Enter "Run", Esc "Close".
@@ -402,7 +574,8 @@ it too. Esc closes it, and focus returns to what had it before.
   hint when it has one. A row that cannot run shows why (6.7).
 - The highlighted row has `--accent` behind it. The first row is highlighted when the list
   changes, the arrow keys move the highlight, and Enter or a click opens the item or runs the action.
-  Choosing an item opens its detail panel over the current page. An action whose work is still
+  Choosing an item opens its detail panel over the current page; Shift and Enter on an item's row
+  opens its page (6.13) instead. An action whose work is still
   under way (an export) is listed disabled, with a spinner in place of its icon.
 - **States:** while text is being searched the field is followed, after 200 ms, by three skeleton
   rows in the shape of item rows (kind icon, key and title), announced as "Searching items", and
@@ -570,6 +743,47 @@ Keel's.
   token test of section 8 covers `--muted-foreground`, `--brand-ring`, `--foreground`,
   `--success-foreground` and `--destructive` against `--background` at 3:1, in both themes and with
   every brand colour. At 1024 px the grid narrows as described and the timeline takes the rest.
+
+### 6.13 Item page
+
+One item as a page with its own address, for reading and working on it at length. It is opened
+from the detail panel (6.5) or the command palette (6.10), and it shows what the panel shows, with
+the same sections, so that nothing is in one and not in the other.
+
+- **Header bar.** The frame of 6.1. The breadcrumb is the workspace and then the panel's path: the
+  project, the items above, and the key with its kind icon and marker badge. Crumbs, the parent's
+  chevron menu, the collapsing of a long path and the copying key are those of 6.5. The item actions
+  menu ("…": "Move to…", "Delete…") is the page-level action at the right. The page's heading is
+  the key and the title, for assistive technology; on screen the title field stands for it.
+- **Column and rail.** From a window width of 1280 px, the content is a column of at most 720 px
+  and at its right is a **properties rail** 256 px wide, with a hairline on its left. The column
+  holds the title, the marker alerts and the "Details" and "History" tabs; Details holds
+  Description, Sub-items, Dependencies and Attachments. The rail holds every built-in property
+  (Status, Priority, Assignees, Start date, Due date) and then every custom field as property rows
+  (6.5, "Fields"), and under them who created and who last updated the item. There is no chip row
+  and no "Fields" section.
+- A built-in property's row has the editor its chip has in the panel. An unset one reads "None", a
+  date carries no icon beside its label, and an overdue due date uses `--overdue`. A refusal of the
+  core is one line under its row.
+- **Narrow.** Below 1280 px the rail's rows move under the title, above the alerts and the tabs, in
+  two columns where the column is 512 px wide or more. Nothing scrolls sideways.
+- **Going there and back.** Opening the page is an entry in the window's history, and the panel is
+  not: Back (Alt and Left) returns to the view the page was opened from, with no panel over it, and
+  the focus on the item where the view draws it. A sub-item, a dependency or a parent opened from the page shows on
+  the page and is an entry of its own, so Back steps through them first. The project's crumb leads
+  to the project's list, also from a page opened by its address. In the description's editor, Alt
+  and Left is the editor's own key while it can move the caret.
+- What was typed in a field is sent when the page is left, the window's history included.
+- **Focus.** A page that opens takes the focus, on its scrolling area, so that Tab and the
+  scrolling keys start there.
+- "Delete…" leaves for the view of the project that was open last, or its list, with the Undo toast
+  of the panel.
+- Files dropped anywhere on the page are attached, as on the panel.
+- **States (6.9).** Loading: after 200 ms, skeletons of the title, the property rows and the
+  description. Not found, for an item that is deleted, does not exist or belongs to another project
+  than the address says: "Item not found". Error: "The item could not be loaded", the message and
+  "Try again". The header bar of these states reads the workspace, the project as a link, and
+  "Item". In a read-only workspace the editors are disabled as in the panel.
 
 ## 7. Motion
 

@@ -16,8 +16,8 @@ mod migrate {
     use std::path::{Path, PathBuf};
 
     use keel_domain::{
-        Audit, AuthorContext, Client, Clock, CommandId, FixedClock, PeerId, Person, PersonId,
-        PersonKind, SYSTEM_PERSON, SeededIdSource, Timestamp, Workspace, WorkspaceId,
+        Audit, AuthorContext, Client, Clock, CommandId, FieldId, FixedClock, PeerId, Person,
+        PersonId, PersonKind, SYSTEM_PERSON, SeededIdSource, Timestamp, Workspace, WorkspaceId,
         WorkspaceRead, derived_id,
     };
     use keel_store::test_support::{Migration, MigrationContext, Registry};
@@ -330,6 +330,45 @@ mod migrate {
         doc.create_node(&second, Some(node_id(1)), Position::Last)
             .unwrap();
         commit(&mut doc, 5);
+        doc
+    }
+
+    /// The document `schema-v5.bin` is a snapshot of: the content of `v4_document`, a dependency
+    /// between its two dated tasks, two more fields and two enabled fields of the project, written
+    /// by the code of schema version 5 with fixed IDs, peer and timestamps. Schema version 5 keeps
+    /// the enabled fields as one list, `field_ids`, not in ID order here; the field `Colour` is
+    /// defined and not listed, which is what two replicas that each enabled a field left of one
+    /// of them. The committed file is never rewritten.
+    fn v5_document() -> WorkspaceDoc {
+        use keel_domain::{Dependency, DependencyKind, FieldDef, FieldType};
+
+        let mut doc = v4_document();
+        for (n, name) in [(0x31, "Colour"), (0x32, "Note")] {
+            doc.put_field(&FieldDef {
+                id: id(n),
+                name: name.to_owned(),
+                field_type: FieldType::Text,
+                options: Vec::new(),
+                required: false,
+                audit: audit(),
+                tombstone: None,
+            })
+            .unwrap();
+        }
+        doc.put_dependency(&Dependency {
+            id: id(0x7001),
+            from: node_id(7),
+            to: node_id(8),
+            kind: DependencyKind::FinishToStart,
+            created_at: Timestamp::from_millis(2_000),
+            created_by: id(0x10),
+            tombstone: None,
+        })
+        .unwrap();
+        let mut keel = doc.get_node(node_id(1)).unwrap().unwrap();
+        keel.enabled_fields = vec![id(0x32), id(0x30)];
+        doc.put_node_fields(&keel).unwrap();
+        commit(&mut doc, 6);
         doc
     }
 
@@ -708,7 +747,8 @@ mod migrate {
             .canonical_export();
         assert_eq!(v4_export["meta"]["schema_version"], serde_json::json!(4));
 
-        let (store, report) = Store::open(&dir, &policy(1)).unwrap();
+        let v5_client = shipped_until(5);
+        let (store, report) = open_with(&dir, &v5_client, 1);
         assert!(!report.read_only);
         assert_eq!(report.migrated.len(), 1, "only the step from version 4 ran");
         let applied: AppliedMigration = report.migrated[0];
@@ -744,7 +784,7 @@ mod migrate {
 
         // It is on disk: a later open finds version 5 and writes nothing.
         let before = folder_state(&dir);
-        let (store, again) = Store::open(&dir, &policy(1)).unwrap();
+        let (store, again) = open_with(&dir, &v5_client, 1);
         assert_eq!(again.migrated.len(), 0);
         assert_eq!(store.doc().schema_version().unwrap(), 5);
         drop(store);
@@ -763,7 +803,7 @@ mod migrate {
         let tmp = TempDir::new();
         let dir = tmp.path("ws");
         folder_from(&dir, &fixture(4));
-        let (mut store, report) = Store::open(&dir, &policy(1)).unwrap();
+        let (mut store, report) = open_with(&dir, &shipped_until(5), 1);
         assert_eq!(report.migrated.len(), 1);
         let written = Dependency {
             id: id(0x7001),
@@ -807,6 +847,170 @@ mod migrate {
         assert_eq!(store.compact().unwrap_err(), expected);
         drop(store);
 
+        assert_eq!(folder_state(&dir), before, "no file of the folder changed");
+    }
+
+    /// The enabled fields of the project of the fixtures.
+    fn enabled_fields(doc: &WorkspaceDoc) -> Vec<FieldId> {
+        doc.get_node(node_id(1)).unwrap().unwrap().enabled_fields
+    }
+
+    /// Writes the project of the fixtures with `change` made to its enabled fields, as one
+    /// command.
+    fn set_enabled(store: &mut Store, n: u32, change: impl FnOnce(&mut Vec<FieldId>)) {
+        store
+            .command(&meta(n), |doc| {
+                let mut keel = doc.get_node(node_id(1))?.unwrap();
+                change(&mut keel.enabled_fields);
+                doc.put_node_fields(&keel)
+            })
+            .unwrap()
+            .expect("the command wrote something");
+    }
+
+    #[test]
+    fn the_v5_fixture_holds_what_the_generator_writes() {
+        let committed = WorkspaceDoc::from_snapshot(&fixture(5)).unwrap();
+        assert_eq!(committed.schema_version().unwrap(), 5);
+        assert_eq!(committed.schema_register().unwrap(), 5);
+        let mut generated = v5_document().canonical_export();
+        generated["meta"]["schema_version"] = serde_json::json!(5);
+        generated["meta"]["schema_versions"] = serde_json::json!({ "5": true });
+        // The generator builds the document at the current version, which holds the project's
+        // two enabled fields as entries of `field_states`; version 5 held them as one list.
+        let keel = generated["tree"][0]["meta"].as_object_mut().unwrap();
+        let states = keel.remove("field_states").expect("the current shape");
+        assert_eq!(states.as_object().unwrap().len(), 2);
+        keel.insert(
+            "field_ids".to_owned(),
+            serde_json::json!([id::<FieldId>(0x32), id::<FieldId>(0x30)]),
+        );
+        assert_eq!(
+            committed.canonical_export(),
+            generated,
+            "schema-v5.bin differs from what `v5_document` builds"
+        );
+        assert_eq!(committed.fields().unwrap().len(), 3);
+        assert_eq!(committed.dependencies().unwrap().dependencies.len(), 1);
+        assert_eq!(enabled_fields(&committed), [id(0x32), id(0x30)]);
+    }
+
+    #[test]
+    fn v5_to_v6_keeps_the_enabled_fields_and_a_lost_one_can_be_enabled_again() {
+        let tmp = TempDir::new();
+        let (data, dir) = app_folder(&tmp, &fixture(5));
+        let v5_export = WorkspaceDoc::from_snapshot(&fixture(5))
+            .unwrap()
+            .canonical_export();
+
+        let (store, report) = open_with(&dir, &Registry::shipped(), 1);
+        assert!(!report.read_only);
+        assert_eq!(report.migrated.len(), 1, "only the step from version 5 ran");
+        let applied: AppliedMigration = report.migrated[0];
+        assert_eq!(
+            (applied.name, applied.from, applied.to),
+            ("add-field-states", 5, 6)
+        );
+        let commit_meta = store
+            .doc()
+            .read_commit_meta(applied.change)
+            .unwrap()
+            .expect("the commit is in the document");
+        assert_eq!(commit_meta.author, SYSTEM_PERSON);
+        assert_eq!(commit_meta.command, "migrate:add-field-states");
+        assert_eq!(
+            names(&backups(&data)),
+            ["pre-schema-v5-1770000000000.keelbackup"]
+        );
+
+        // Nothing but the version is written: the list is as it was, and reads as before.
+        let mut expected = v5_export;
+        expected["meta"]["schema_version"] = serde_json::json!(6);
+        expected["meta"]["schema_versions"] = serde_json::json!({ "5": true, "6": true });
+        assert_eq!(store.doc().canonical_export(), expected);
+        assert_eq!(enabled_fields(store.doc()), [id(0x32), id(0x30)]);
+        drop(store);
+        let before = folder_state(&dir);
+        let (mut store, again) = open_with(&dir, &Registry::shipped(), 1);
+        assert_eq!(again.migrated.len(), 0);
+        drop(store);
+        assert_eq!(folder_state(&dir), before);
+
+        // The field the list no longer names is enabled by an entry of its own, after the
+        // others, and the list is left as it is.
+        (store, _) = open_with(&dir, &Registry::shipped(), 1);
+        set_enabled(&mut store, 1, |fields| fields.push(id(0x31)));
+        assert_eq!(enabled_fields(store.doc()), [id(0x32), id(0x30), id(0x31)]);
+        let keel = &store.doc().canonical_export()["tree"][0]["meta"];
+        assert_eq!(
+            keel["field_ids"],
+            serde_json::json!([id::<FieldId>(0x32), id::<FieldId>(0x30)])
+        );
+        assert_eq!(
+            keel["field_states"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            [&id::<FieldId>(0x31).to_string()]
+        );
+    }
+
+    #[test]
+    fn two_replicas_that_migrate_one_v5_document_keep_what_each_decides_afterwards() {
+        let tmp = TempDir::new();
+        let (a, b) = (tmp.path("a"), tmp.path("b"));
+        folder_from(&a, &fixture(5));
+        folder_from(&b, &fixture(5));
+        // Each migrates on its own and then changes other fields than the other does.
+        let (mut store_a, report_a) = Store::open(&a, &policy(1)).unwrap();
+        let (mut store_b, report_b) = Store::open(&b, &policy(2)).unwrap();
+        set_enabled(&mut store_a, 1, |fields| {
+            fields.retain(|held| *held != id(0x32));
+        });
+        set_enabled(&mut store_b, 2, |fields| {
+            fields.retain(|held| *held != id(0x30));
+            fields.push(id(0x31));
+        });
+        drop((store_a, store_b));
+
+        copy_dir(&peer_dir(&a, report_a.peer), &peer_dir(&b, report_a.peer));
+        copy_dir(&peer_dir(&b, report_b.peer), &peer_dir(&a, report_b.peer));
+        let (store_a, merged_a) = Store::open(&a, &policy(1)).unwrap();
+        let (store_b, merged_b) = Store::open(&b, &policy(2)).unwrap();
+        assert!(merged_a.migrated.is_empty() && merged_b.migrated.is_empty());
+        assert_eq!(
+            store_a.doc().canonical_export(),
+            store_b.doc().canonical_export()
+        );
+        // Both removals and the addition hold.
+        assert_eq!(enabled_fields(store_a.doc()), [id(0x31)]);
+    }
+
+    #[test]
+    fn v6_document_is_read_only_for_v5() {
+        let v5_client = shipped_until(5);
+        v5_client.check().unwrap();
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        folder_from(&dir, &fixture(5));
+        let (mut store, _) = Store::open(&dir, &policy(1)).unwrap();
+        set_enabled(&mut store, 1, |fields| fields.push(id(0x31)));
+        drop(store);
+        let before = folder_state(&dir);
+
+        let (mut store, report) = open_with(&dir, &v5_client, 2);
+        assert!(report.read_only && store.is_read_only());
+        assert_eq!(store.doc().schema_version().unwrap(), 6);
+        assert_eq!(store.doc().nodes().unwrap().len(), 8);
+        assert_eq!(
+            store.command(&meta(2), |_| Ok(())),
+            Err(StoreError::ReadOnly {
+                doc_version: 6,
+                supported: 5,
+            })
+        );
+        drop(store);
         assert_eq!(folder_state(&dir), before, "no file of the folder changed");
     }
 
@@ -1030,11 +1234,12 @@ mod migrate {
         let dir = tmp.path("ws");
         folder_from(&dir, &bytes);
         let (store, report) = Store::open(&dir, &policy(1)).unwrap();
-        assert_eq!(report.migrated.len(), 4);
+        assert_eq!(report.migrated.len(), 5);
         assert_eq!(report.migrated[0].name, "mark-descendants-of-deleted-nodes");
         assert_eq!(report.migrated[1].name, "add-views");
         assert_eq!(report.migrated[2].name, "record-schema-versions");
         assert_eq!(report.migrated[3].name, "add-dependencies");
+        assert_eq!(report.migrated[4].name, "add-field-states");
         let doc = store.doc();
         assert_eq!(doc.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
         // The nearest deleted ancestor marks every live node below it, however deep.
@@ -1304,7 +1509,7 @@ mod migrate {
 
         let (migrated, report) = Store::open(&dir, &policy(1)).unwrap();
         assert!(!report.read_only, "{report:?}");
-        assert_eq!(report.migrated.len(), 1);
+        assert_eq!(report.migrated.len(), 2);
         assert_eq!(migrated.older_writer(), None);
         // The same slot is taken again, and shows the version of the build that holds it now.
         let record = peer_dir(&dir, migrated.peer_id())
@@ -1319,7 +1524,7 @@ mod migrate {
         let (migrated, first) = Store::open(&dir, &policy(1)).unwrap();
         assert_eq!(
             first.migrated.len(),
-            4,
+            5,
             "the version 1 fixture is migrated by each step once"
         );
         drop(migrated);
@@ -1905,7 +2110,7 @@ mod migrate {
         drop(old);
 
         let (store, report) = open_with(&dir, &Registry::shipped(), 1);
-        assert_eq!(report.migrated.len(), 1);
+        assert_eq!(report.migrated.len(), 2);
         drop(store);
 
         let written = backups(&data);
@@ -1999,25 +2204,31 @@ mod migrate {
         // Once it can be written, the next open migrates.
         fs::remove_file(data.join("backups")).unwrap();
         let (_, report) = Store::open(&dir, &policy(1)).unwrap();
-        assert_eq!(report.migrated.len(), 1);
+        assert_eq!(report.migrated.len(), 2);
         assert_eq!(backups(&data).len(), 1);
     }
 
     #[test]
-    fn a_damaged_newer_snapshot_fails_the_backup_and_migrates_nothing() {
+    fn a_damaged_newer_snapshot_opens_read_only_and_migrates_nothing() {
         let tmp = TempDir::new();
         let (data, dir) = app_folder(&tmp, &fixture(4));
-        fs::write(dir.join("doc").join("snapshot-2.bin"), b"damaged").unwrap();
+        let damaged = dir.join("doc").join("snapshot-2.bin");
+        fs::write(&damaged, b"damaged").unwrap();
 
-        let refused = Store::open(&dir, &policy(1)).map(drop).unwrap_err();
+        // A second open in the same state is no way to a migration on the older snapshot.
+        for _ in 0..2 {
+            let (store, report) = Store::open(&dir, &policy(1)).unwrap();
 
-        let StoreError::MigrationBackup { from: 4, reason } = &refused else {
-            panic!("{refused:?}");
-        };
-        assert!(reason.contains("newer snapshot is damaged"), "{reason}");
-        let (version, records, _) = seen_at_v4(&dir);
-        assert_eq!((version, records), (4, 0));
-        assert_eq!(backups(&data), Vec::<PathBuf>::new());
+            assert!(report.read_only && store.is_read_only());
+            assert_eq!(report.migrated, []);
+            let notice = store.damaged_snapshot_notice().expect("a notice");
+            assert!(notice.contains("doc/snapshot-2.bin"), "{notice}");
+            drop(store);
+            let (version, records, _) = seen_at_v4(&dir);
+            assert_eq!((version, records), (4, 0));
+            assert!(!data.join("backups").exists(), "no backup was written");
+            assert_eq!(fs::read(&damaged).unwrap(), b"damaged");
+        }
     }
 
     #[test]
@@ -2038,7 +2249,7 @@ mod migrate {
         // The clock has not moved, so the name the first backup has is the one that is tried.
         assert!(matches!(refused(), StoreError::Migration { .. }));
         let (_, report) = open_with(&dir, &Registry::shipped(), 1);
-        assert_eq!(report.migrated.len(), 1);
+        assert_eq!(report.migrated.len(), 2);
 
         let written = backups(&data);
         assert_eq!(

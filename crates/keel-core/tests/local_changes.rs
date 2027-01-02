@@ -1012,6 +1012,7 @@ mod local_changes {
             dir: dir.clone(),
             name: None,
             read_only: false,
+            damaged_snapshot: None,
             problem: None,
         };
         let identity = AgentIdentity::new("Claude", Client::Mcp).unwrap();

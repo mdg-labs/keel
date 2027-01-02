@@ -40,7 +40,10 @@
 //!   `Query::ListDependencies` lists counts (live, with ends that are live items shown
 //!   somewhere, one per pair), so a dependency hidden by a deleted end closes no cycle until
 //!   the end is restored. Two live rows of one pair are read as one, and a dependency whose end
-//!   is deleted is hidden while it is; neither is a violation and neither is written away.
+//!   is deleted is hidden while it is; neither is a violation and neither is written away. Two
+//!   entries of one content in a node's attachment list (two replicas attached it concurrently)
+//!   are read by `keel-store` as the one with the earliest `(added_at, added_by)`; that is no
+//!   violation either, and `RemoveAttachment` deletes both.
 //! * **Unhandled**: a state no sequence of Keel commands on any number of replicas produces. It
 //!   is reported by [`check_invariants`] and [`Normalized::unhandled`] and left alone.
 //!
@@ -291,7 +294,7 @@ fn commit(
     let mut applied = None;
     let change = store.command(&meta, |doc| {
         let done = commands::apply(doc, plan, at, SYSTEM_PERSON, fail_after)?;
-        if !done.entities.is_empty() && doc.get_peer(peer.peer)?.is_none() {
+        if !done.entities.is_empty() && !doc.has_peer(peer.peer) {
             doc.put_peer(&peer)?;
         }
         applied = Some(done);

@@ -166,6 +166,7 @@ function ResultRow({
   return (
     <ItemRow
       className={cn("cursor-pointer", excerpt && "h-auto min-h-8 py-1")}
+      data-item-id={node.id}
       onClick={() => onOpenItem(node.id)}
       selected={selected}
       template={project === undefined ? WITHOUT_PROJECT : WITH_PROJECT}

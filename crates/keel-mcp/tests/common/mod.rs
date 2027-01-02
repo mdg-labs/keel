@@ -15,9 +15,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use keel_core::{
-    AuthorContext, ChangedEntity, Client, Command, Core, CoreConfig, FieldType, Filter, LocalDate,
-    NewPerson, NodeId, NodeKind, PersonId, PersonKind, Place, Priority, Query, QueryResult,
-    StatusId, ViewKind, ViewScope,
+    AuthorContext, ChangedEntity, Client, Command, CompactionPolicy, Core, CoreConfig, FieldType,
+    Filter, LocalDate, NewPerson, NodeId, NodeKind, PersonId, PersonKind, Place, Priority, Query,
+    QueryResult, StatusId, ViewKind, ViewScope,
 };
 use serde_json::{Value, json};
 
@@ -573,4 +573,45 @@ pub fn row_named<'a>(page: &'a Value, name_key: &str, name: &str) -> Option<&'a 
         .unwrap()
         .iter()
         .find(|row| row[name_key] == name)
+}
+
+/// Leaves the workspace folder `dir`, which nothing has open, with a damaged newest snapshot
+/// that alone holds the project "Newer", and an older one that loads and holds the project
+/// "Older". Returns the names of the damaged file and of the older one.
+pub fn damage_newest_snapshot(dir: &Path) -> (String, String) {
+    // A core that compacts after every command, which leaves one snapshot.
+    let add = |name: &str, key: &str| {
+        let compacting = CoreConfig::new(human()).with_compaction(CompactionPolicy {
+            max_records: 1,
+            max_bytes: u64::MAX,
+        });
+        let mut core = Core::open(dir, compacting).unwrap();
+        project(&mut core, name, key);
+    };
+    let snapshot = || {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(dir.join("doc"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "bin"))
+            .collect();
+        assert_eq!(
+            found.len(),
+            1,
+            "a compaction leaves one snapshot: {found:?}"
+        );
+        found.remove(0)
+    };
+    add("Older", "OLD");
+    let older = snapshot();
+    let older_bytes = std::fs::read(&older).unwrap();
+    add("Newer", "NEW");
+    let newest = snapshot();
+    assert_ne!(older, newest);
+    std::fs::write(&older, older_bytes).unwrap();
+    let mut bytes = std::fs::read(&newest).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    std::fs::write(&newest, bytes).unwrap();
+    let name = |path: &Path| path.file_name().unwrap().to_string_lossy().into_owned();
+    (name(&newest), name(&older))
 }

@@ -18,7 +18,7 @@ export const commands = {
 	 * that of the new attempt. `retry` starts no attempt while a working workspace is open or one is
 	 * under way; the answer is then that of the open workspace or of the attempt under way.
 	 */
-	workspaceInfo: (retry: boolean, options?: InvokeOptions) => typedError<WorkspaceInfo_Serialize, CommandError>(__TAURI_INVOKE("workspace_info", { retry }, options)),
+	workspaceInfo: (retry: boolean, options?: InvokeOptions) => typedError<WorkspaceInfo_Serialize, CommandError_Serialize>(__TAURI_INVOKE("workspace_info", { retry }, options)),
 	/**
 	 * Runs a core command as the app's author (the workspace's human person, client `app`) and
 	 * answers what the core answers: the commit it made and the entities it wrote, or its error.
@@ -28,92 +28,117 @@ export const commands = {
 	 * workspace. `workspace` is empty only before the app has been told which workspace is open,
 	 * and the command then runs on the open one.
 	 */
-	coreExecute: (workspace: WorkspaceId | null, command: Command_Deserialize, options?: InvokeOptions) => typedError<Executed_Serialize, CommandError>(__TAURI_INVOKE("core_execute", { workspace, command }, options)),
+	coreExecute: (workspace: WorkspaceId | null, command: Command_Deserialize, options?: InvokeOptions) => typedError<Executed_Serialize, CommandError_Serialize>(__TAURI_INVOKE("core_execute", { workspace, command }, options)),
 	/** Answers a core query for `workspace`, as [`core_execute`] runs a command for it. */
-	coreQuery: (workspace: WorkspaceId | null, query: Query_Deserialize, options?: InvokeOptions) => typedError<QueryResult_Serialize, CommandError>(__TAURI_INVOKE("core_query", { workspace, query }, options)),
+	coreQuery: (workspace: WorkspaceId | null, query: Query_Deserialize, options?: InvokeOptions) => typedError<QueryResult_Serialize, CommandError_Serialize>(__TAURI_INVOKE("core_query", { workspace, query }, options)),
 	/**
 	 * The workspaces of the data directory, with their names and states, without opening any of
 	 * them. A workspace that cannot be read is listed with its `problem`.
 	 */
-	workspacesList: (options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize[], CommandError>(__TAURI_INVOKE("workspaces_list", undefined, options)),
+	workspacesList: (options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("workspaces_list", undefined, options)),
 	/**
 	 * Creates a workspace named `name` in a new folder of the data directory. Its first person is
-	 * the one the app acts as in the open workspace, copied by name and email; when starting failed
-	 * and none is open, it is "Me", as a first start creates. The open workspace, if any, stays
-	 * open; `workspace_open` opens the new one.
+	 * the one the app acts as in the open workspace, copied by name and email. It is "Me", as a
+	 * first start creates, when there is no such person to read: starting failed and none is open,
+	 * a failure closed the open one, or the app cannot show it. The open workspace, if any, is left
+	 * as it is; `workspace_open` opens the new one.
 	 */
-	workspaceCreate: (name: string, options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize, CommandError>(__TAURI_INVOKE("workspace_create", { name }, options)),
+	workspaceCreate: (name: string, options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize, CommandError_Serialize>(__TAURI_INVOKE("workspace_create", { name }, options)),
 	/**
 	 * Opens the workspace `id` and lets go of the open one, and remembers it as the one to open at
 	 * the next start. When it cannot be opened the open workspace stays open. Answers like
 	 * `workspace_info`, about the workspace that is open afterwards.
 	 */
-	workspaceOpen: (id: WorkspaceId, options?: InvokeOptions) => typedError<WorkspaceInfo_Serialize, CommandError>(__TAURI_INVOKE("workspace_open", { id }, options)),
+	workspaceOpen: (id: WorkspaceId, options?: InvokeOptions) => typedError<WorkspaceInfo_Serialize, CommandError_Serialize>(__TAURI_INVOKE("workspace_open", { id }, options)),
 	/**
 	 * The open workspace as `workspaces_list` lists it, once the workspace is open, or the error
 	 * that kept it from opening.
 	 */
-	workspaceCurrent: (options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize, CommandError>(__TAURI_INVOKE("workspace_current", undefined, options)),
+	workspaceCurrent: (options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize, CommandError_Serialize>(__TAURI_INVOKE("workspace_current", undefined, options)),
 	/**
 	 * Closes the open workspace before an update replaces the app, once the calls running on it
 	 * have finished. Every later call fails until `workspace_info` is asked to retry, which opens the
 	 * same workspace again when the update was not installed.
 	 */
-	updatePrepare: (options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("update_prepare", undefined, options)),
+	updatePrepare: (options?: InvokeOptions) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("update_prepare", undefined, options)),
 	/**
 	 * Writes the workspace `workspace`, with its history and attachments, to the backup file `path`,
 	 * replacing a file that is there (`Core::backup`). It works on a read-only workspace. The UI
 	 * reads `workspace` before the save dialog; when it is no longer the open one, the call is
 	 * refused (`workspace_changed`) and nothing is written.
 	 */
-	workspaceBackup: (workspace: WorkspaceId, path: string, options?: InvokeOptions) => typedError<WorkspaceBackup, CommandError>(__TAURI_INVOKE("workspace_backup", { workspace, path }, options)),
+	workspaceBackup: (workspace: WorkspaceId, path: string, options?: InvokeOptions) => typedError<WorkspaceBackup, CommandError_Serialize>(__TAURI_INVOKE("workspace_backup", { workspace, path }, options)),
 	/**
 	 * Makes a workspace of the data directory from the backup file `path` (`keel_core::restore`),
 	 * without opening it. A workspace that is there already is answered as `exists`, unless
 	 * `set_aside_existing` is set: its folder is then moved to `replaced/`, for which the app closes
 	 * its open workspace and opens it again, the restored one when that is the one it was.
 	 */
-	workspaceRestore: (path: string, setAsideExisting: boolean, options?: InvokeOptions) => typedError<WorkspaceRestore_Serialize, CommandError>(__TAURI_INVOKE("workspace_restore", { path, setAsideExisting }, options)),
+	workspaceRestore: (path: string, setAsideExisting: boolean, options?: InvokeOptions) => typedError<WorkspaceRestore_Serialize, CommandError_Serialize>(__TAURI_INVOKE("workspace_restore", { path, setAsideExisting }, options)),
 	/**
 	 * The folder of the backups Keel writes on its own before a migration (ADR-0014, point 11), when
 	 * there is one: where the dialog that picks a backup to restore starts, since the data directory
 	 * is in a hidden folder.
 	 */
-	backupsFolder: (options?: InvokeOptions) => typedError<string | null, CommandError>(__TAURI_INVOKE("backups_folder", undefined, options)),
+	backupsFolder: (options?: InvokeOptions) => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("backups_folder", undefined, options)),
 	/**
 	 * Writes the workspace `workspace`, or its project `project`, as JSON to `path`, replacing a
 	 * file that is there: the save dialog that names `path` asks about that before it answers. A
 	 * `path` in the workspace folder is refused, and so is a `workspace` that is no longer the open
 	 * one (`workspace_changed`). It works on a read-only workspace.
 	 */
-	exportJson: (workspace: WorkspaceId, path: string, project: NodeId | null, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("export_json", { workspace, path, project }, options)),
+	exportJson: (workspace: WorkspaceId, path: string, project: NodeId | null, options?: InvokeOptions) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("export_json", { workspace, path, project }, options)),
 	/**
 	 * Writes the items of the project `project` as CSV to `path`, as `export_json` writes its
 	 * file.
 	 */
-	exportCsv: (workspace: WorkspaceId, path: string, project: NodeId, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("export_csv", { workspace, path, project }, options)),
+	exportCsv: (workspace: WorkspaceId, path: string, project: NodeId, options?: InvokeOptions) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("export_csv", { workspace, path, project }, options)),
 	/**
 	 * Reads the file at `path` into a plan of the items it would create in `project`, keeps it for
 	 * `import_csv_apply` and answers what is shown of it. `mapping` names the columns that are not
 	 * to be read by their names; the delimiter is told from the header line. Nothing is written, so
 	 * it works on a read-only workspace.
 	 */
-	importCsvPlan: (path: string, project: NodeId, mapping: CsvPositionMapping[], options?: InvokeOptions) => typedError<CsvImportPreview_Serialize, CommandError>(__TAURI_INVOKE("import_csv_plan", { path, project, mapping }, options)),
+	importCsvPlan: (path: string, project: NodeId, mapping: CsvPositionMapping[], options?: InvokeOptions) => typedError<CsvImportPreview_Serialize, CommandError_Serialize>(__TAURI_INVOKE("import_csv_plan", { path, project, mapping }, options)),
 	/**
 	 * Creates the items of the plan `import_csv_plan` kept for the same `path`, `project` and
 	 * `mapping`, as one command of the app's author. With no such plan it is a `conflict` and nothing
 	 * is written; the plan is used once, however the apply ends. A write that fails after its commit
 	 * was made is answered as `CsvImportOutcome` says while the workspace stays open, and as
-	 * `workspace_closed`, with the core's message, when it does not.
+	 * `workspace_closed`, with the core's message and `outcome_unknown` set, when it does not.
 	 */
-	importCsvApply: (path: string, project: NodeId, mapping: CsvPositionMapping[], options?: InvokeOptions) => typedError<CsvImportOutcome_Serialize, CommandError>(__TAURI_INVOKE("import_csv_apply", { path, project, mapping }, options)),
+	importCsvApply: (path: string, project: NodeId, mapping: CsvPositionMapping[], options?: InvokeOptions) => typedError<CsvImportOutcome_Serialize, CommandError_Serialize>(__TAURI_INVOKE("import_csv_apply", { path, project, mapping }, options)),
 	/** Drops the plan that was kept, for a dialog that is closed without an import. */
-	importCsvDiscard: (options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("import_csv_discard", undefined, options)),
+	importCsvDiscard: (options?: InvokeOptions) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("import_csv_discard", undefined, options)),
+	/**
+	 * Stores the file at `path` and attaches it to `node`. Content the node already holds changes
+	 * nothing, which the answer says with an empty `change`.
+	 */
+	attachmentAdd: (workspace: WorkspaceId, node: NodeId, path: string, options?: InvokeOptions) => typedError<Executed_Serialize, CommandError_Serialize>(__TAURI_INVOKE("attachment_add", { workspace, node, path }, options)),
+	/**
+	 * Opens a copy of the attachment `sha256` of `node`, under its file name, with the system's
+	 * default program. Each call makes a new copy, so a program that still holds an earlier one
+	 * does not stand in the way. A file name that does not end in one of the types of documents,
+	 * pictures, audio, video and archives Keel opens is refused (`validation`), and nothing is
+	 * copied or started: the system may run it.
+	 */
+	attachmentOpen: (workspace: WorkspaceId, node: NodeId, sha256: Sha256Hex, options?: InvokeOptions) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("attachment_open", { workspace, node, sha256 }, options)),
+	/**
+	 * Writes the content of the attachment `sha256` of `node` to `path`, replacing a file that is
+	 * there: the save dialog that names `path` asks about that before it answers. A `path` in the
+	 * workspace folder is refused.
+	 */
+	attachmentSave: (workspace: WorkspaceId, node: NodeId, sha256: Sha256Hex, path: string, options?: InvokeOptions) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("attachment_save", { workspace, node, sha256, path }, options)),
+	/**
+	 * Which of `sha256s` the attachment store does not hold, so that the UI can say so before
+	 * anyone opens or saves them.
+	 */
+	attachmentMissing: (workspace: WorkspaceId, sha256s: Sha256Hex[], options?: InvokeOptions) => typedError<Sha256Hex[], CommandError_Serialize>(__TAURI_INVOKE("attachment_missing", { workspace, sha256s }, options)),
 	/**
 	 * The `OneDrive` or Dropbox folder the data directory lies in, or `None` when it lies in neither.
 	 * Fails when the data directory cannot be told.
 	 */
-	dataDirHazard: (options?: InvokeOptions) => typedError<SyncedFolder | null, CommandError>(__TAURI_INVOKE("data_dir_hazard", undefined, options)),
+	dataDirHazard: (options?: InvokeOptions) => typedError<SyncedFolder | null, CommandError_Serialize>(__TAURI_INVOKE("data_dir_hazard", undefined, options)),
 };
 
 /** Events */
@@ -326,15 +351,33 @@ export type Command = Command_Serialize | Command_Deserialize;
  *  `workspace_changed`, `startup` and `other` are the shell's: the open workspace was closed by a
  *  failure, a call was meant for a workspace that is no longer the open one, the app could not
  *  open a workspace, or a failure none of the others describes.
+ * 
+ *  A call that writes and fails says which of three things happened. `recovered`: the command was
+ *  made. `outcome_unknown`, or `workspace_closed` with `outcome_unknown` set: it cannot be told.
+ *  Any other: nothing was written.
  */
-export type CommandError = 
+export type CommandError = CommandError_Serialize | CommandError_Deserialize;
+
+/**
+ *  Why a command of the shell failed, tagged by `kind`. `message` is the text to show. The kinds
+ *  the core knows have the form of the matching [`KeelError`]; `workspace_closed`,
+ *  `workspace_changed`, `startup` and `other` are the shell's: the open workspace was closed by a
+ *  failure, a call was meant for a workspace that is no longer the open one, the app could not
+ *  open a workspace, or a failure none of the others describes.
+ * 
+ *  A call that writes and fails says which of three things happened. `recovered`: the command was
+ *  made. `outcome_unknown`, or `workspace_closed` with `outcome_unknown` set: it cannot be told.
+ *  Any other: nothing was written.
+ */
+export type CommandError_Deserialize = 
 /**  The command or input breaks a rule; nothing was written. */
 { kind: "validation"; message: string } | 
 /**  The command names something that does not exist. */
 { kind: "not_found"; entity: string; id: string; message: string } | 
 /**
- *  The workspace was written by a newer Keel, or an older one has it open while it is still
- *  to be migrated: it can be read and not changed. The message says which.
+ *  The workspace was written by a newer Keel, an older one has it open while it is still to
+ *  be migrated, or its newest snapshot is damaged or of another workspace: it can be read and
+ *  not changed. The message says which.
  */
 { kind: "read_only"; doc_version: number; supported: number; message: string } | 
 /**  The command no longer fits the document. */
@@ -342,10 +385,71 @@ export type CommandError =
 /**  Reading or writing the workspace failed. */
 { kind: "storage"; message: string } | 
 /**
- *  The open workspace was closed by a failure it could not recover from: every call fails
- *  until `workspace_info` is asked to retry, which opens it again.
+ *  The command was made although writing it reported a failure: the workspace was read again
+ *  and holds its commit. `executed` is what it did, as a successful call reports it, and
+ *  `message` is what failed.
  */
-{ kind: "workspace_closed"; message: string } | 
+{ kind: "recovered"; message: string; executed: Executed_Deserialize } | 
+/**  Writing the command failed and it cannot be told whether it was made. */
+{ kind: "outcome_unknown"; message: string } | 
+/**
+ *  The open workspace was closed by a failure it could not recover from: every call fails
+ *  until `workspace_info` is asked to retry, which opens it again. `outcome_unknown` is set
+ *  for the command whose failed write closed it when it cannot be told whether that command
+ *  was made.
+ */
+{ kind: "workspace_closed"; message: string; outcome_unknown: boolean } | 
+/**
+ *  The call was meant for a workspace that is no longer the open one, because the app
+ *  switched workspaces before the shell ran the call. Nothing ran.
+ */
+{ kind: "workspace_changed"; message: string } | 
+/**  The app could not open a workspace at start. */
+{ kind: "startup"; message: string } | 
+/**  A failure of another kind, or one the app does not know how to classify. */
+{ kind: "other"; message: string };
+
+/**
+ *  Why a command of the shell failed, tagged by `kind`. `message` is the text to show. The kinds
+ *  the core knows have the form of the matching [`KeelError`]; `workspace_closed`,
+ *  `workspace_changed`, `startup` and `other` are the shell's: the open workspace was closed by a
+ *  failure, a call was meant for a workspace that is no longer the open one, the app could not
+ *  open a workspace, or a failure none of the others describes.
+ * 
+ *  A call that writes and fails says which of three things happened. `recovered`: the command was
+ *  made. `outcome_unknown`, or `workspace_closed` with `outcome_unknown` set: it cannot be told.
+ *  Any other: nothing was written.
+ */
+export type CommandError_Serialize = 
+/**  The command or input breaks a rule; nothing was written. */
+{ kind: "validation"; message: string } | 
+/**  The command names something that does not exist. */
+{ kind: "not_found"; entity: string; id: string; message: string } | 
+/**
+ *  The workspace was written by a newer Keel, an older one has it open while it is still to
+ *  be migrated, or its newest snapshot is damaged or of another workspace: it can be read and
+ *  not changed. The message says which.
+ */
+{ kind: "read_only"; doc_version: number; supported: number; message: string } | 
+/**  The command no longer fits the document. */
+{ kind: "conflict"; message: string } | 
+/**  Reading or writing the workspace failed. */
+{ kind: "storage"; message: string } | 
+/**
+ *  The command was made although writing it reported a failure: the workspace was read again
+ *  and holds its commit. `executed` is what it did, as a successful call reports it, and
+ *  `message` is what failed.
+ */
+{ kind: "recovered"; message: string; executed: Executed_Serialize } | 
+/**  Writing the command failed and it cannot be told whether it was made. */
+{ kind: "outcome_unknown"; message: string } | 
+/**
+ *  The open workspace was closed by a failure it could not recover from: every call fails
+ *  until `workspace_info` is asked to retry, which opens it again. `outcome_unknown` is set
+ *  for the command whose failed write closed it when it cannot be told whether that command
+ *  was made.
+ */
+{ kind: "workspace_closed"; message: string; outcome_unknown: boolean } | 
 /**
  *  The call was meant for a workspace that is no longer the open one, because the app
  *  switched workspaces before the shell ran the call. Nothing ran.
@@ -676,6 +780,23 @@ export type Command_Deserialize =
  */
 { type: "remove_dependency"; from: NodeId; to: NodeId } | 
 /**
+ *  Attaches the content `sha256` names, which the attachment store holds (see
+ *  [`Core::store_blob`](crate::Core::store_blob)), to a live project or item, under
+ *  `file_name`, which must not be empty or hold a path separator. The reference records the
+ *  size of the stored content, at most
+ *  [`MAX_ATTACHMENT_BYTES`](crate::MAX_ATTACHMENT_BYTES), and the author and time of the
+ *  command. Content the node has already changes nothing, whatever the name. The inverse is
+ *  `RemoveAttachment` of the content.
+ */
+{ type: "add_attachment"; node: NodeId; sha256: Sha256Hex; file_name: string; media_type: string } | 
+/**
+ *  Takes the reference to `sha256` off a live project or item; the content stays in the
+ *  store. Content the node does not have changes nothing. The inverse is `AddAttachment`
+ *  with the name and media type the node read; there is none when the store does not hold
+ *  the content or the name is not one that command accepts.
+ */
+{ type: "remove_attachment"; node: NodeId; sha256: Sha256Hex } | 
+/**
  *  Several commands as one: validated as a whole, one commit, all or nothing. A batch holds
  *  at least one command and no other batch.
  */
@@ -998,6 +1119,23 @@ export type Command_Serialize =
  */
 { type: "remove_dependency"; from: NodeId; to: NodeId } | 
 /**
+ *  Attaches the content `sha256` names, which the attachment store holds (see
+ *  [`Core::store_blob`](crate::Core::store_blob)), to a live project or item, under
+ *  `file_name`, which must not be empty or hold a path separator. The reference records the
+ *  size of the stored content, at most
+ *  [`MAX_ATTACHMENT_BYTES`](crate::MAX_ATTACHMENT_BYTES), and the author and time of the
+ *  command. Content the node has already changes nothing, whatever the name. The inverse is
+ *  `RemoveAttachment` of the content.
+ */
+{ type: "add_attachment"; node: NodeId; sha256: Sha256Hex; file_name: string; media_type: string } | 
+/**
+ *  Takes the reference to `sha256` off a live project or item; the content stays in the
+ *  store. Content the node does not have changes nothing. The inverse is `AddAttachment`
+ *  with the name and media type the node read; there is none when the store does not hold
+ *  the content or the name is not one that command accepts.
+ */
+{ type: "remove_attachment"; node: NodeId; sha256: Sha256Hex } | 
+/**
  *  Several commands as one: validated as a whole, one commit, all or nothing. A batch holds
  *  at least one command and no other batch.
  */
@@ -1040,6 +1178,21 @@ export type CsvColumnKind =
  *  column has its target, or a problem of the plan keeps it from one.
  */
 "unmapped";
+
+/**
+ *  The problems whose remedy each client words its own way, such as with its control for the
+ *  columns or its syntax for a mapping. A client tells them apart by this and not by the text of
+ *  [`CsvProblem::reason`].
+ */
+export type CsvFault = 
+/**  No column is read as the title. */
+"no_title" | 
+/**  A column named as the title is left out, and no other column is read as the title. */
+"title_ignored" | 
+/**  The target of a mapping is the name of more than one field. */
+"ambiguous_field" | 
+/**  The column of a mapping by name is the name of more than one column. */
+"ambiguous_column";
 
 /**  One column of the file and how it is read. */
 export type CsvImportColumn = CsvImportColumn_Serialize | CsvImportColumn_Deserialize;
@@ -1160,6 +1313,7 @@ export type CsvImportRow_Deserialize = {
 	parent?: CsvImportParent | null,
 	/**  The name of the status, or `None` for the workflow's initial one. */
 	status?: string | null,
+	priority?: Priority | null,
 	assignees: string[],
 	start_date?: LocalDate | null,
 	due_date?: LocalDate | null,
@@ -1177,6 +1331,7 @@ export type CsvImportRow_Serialize = {
 	parent: CsvImportParent | null,
 	/**  The name of the status, or `None` for the workflow's initial one. */
 	status: string | null,
+	priority: Priority | null,
 	assignees: string[],
 	start_date: LocalDate | null,
 	due_date: LocalDate | null,
@@ -1248,7 +1403,13 @@ export type CsvProblem_Deserialize = {
 	row: number,
 	/**  The column as the header names it, or `None` for a problem of the row as a whole. */
 	column?: string | null,
+	/**
+	 *  What is wrong, in words every client can show: it names no client's way of putting it
+	 *  right.
+	 */
 	reason: string,
+	/**  `None` for a problem no client has its own remedy for. */
+	fault?: CsvFault | null,
 };
 
 /**  One thing that keeps a file from being imported. */
@@ -1261,7 +1422,13 @@ export type CsvProblem_Serialize = {
 	row: number,
 	/**  The column as the header names it, or `None` for a problem of the row as a whole. */
 	column: string | null,
+	/**
+	 *  What is wrong, in words every client can show: it names no client's way of putting it
+	 *  right.
+	 */
 	reason: string,
+	/**  `None` for a problem no client has its own remedy for. */
+	fault?: CsvFault,
 };
 
 /**  A condition on the value of one custom field, by the field's type. */
@@ -1314,7 +1481,10 @@ export type DependencyList = DependencyList_Serialize | DependencyList_Deseriali
 export type DependencyList_Deserialize = {
 	/**  The dependencies asked for, by creation time, then ID. */
 	dependencies: DependencyRow_Deserialize[],
-	/**  The dependencies of the document that could not be read, by ID, whatever was asked for. */
+	/**
+	 *  The dependencies stored under a dependency ID that could not be read, by ID, whatever
+	 *  was asked for.
+	 */
 	unreadable: UnreadableDependency[],
 };
 
@@ -1322,7 +1492,10 @@ export type DependencyList_Deserialize = {
 export type DependencyList_Serialize = {
 	/**  The dependencies asked for, by creation time, then ID. */
 	dependencies: DependencyRow_Serialize[],
-	/**  The dependencies of the document that could not be read, by ID, whatever was asked for. */
+	/**
+	 *  The dependencies stored under a dependency ID that could not be read, by ID, whatever
+	 *  was asked for.
+	 */
 	unreadable: UnreadableDependency[],
 };
 
@@ -2289,8 +2462,9 @@ export type Query_Deserialize =
 /**  The peers that wrote to the workspace, and the person and client behind each. */
 ({ type: "peers" }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
- *  The people of the workspace, in creation order; deleted ones only with `include_deleted`
- *  (an assignee that was deleted is resolved through it).
+ *  The people of the workspace, in ID order; deleted ones only with `include_deleted` (an
+ *  assignee that was deleted is resolved through it). ID order is not creation order: the
+ *  person of an agent identity has a derived ID, which sorts before every generated one.
  */
 ({ type: "list_people"; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**  The projects, in list order; deleted ones only with `include_deleted`. */
@@ -2316,11 +2490,11 @@ export type Query_Deserialize =
 ({ type: "get_project"; id: NodeId }) & { entity?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  One epic, task or subtask with its description. A deleted item, and one that is shown
- *  nowhere (below a deleted project, or a subtask whose task is deleted), is absent unless
- *  `include_deleted`; a project is never an item. `parent` is the node the item is shown
- *  under: its parent in the tree, or the nearest live ancestor when that parent is deleted;
- *  with `include_deleted` it is the parent in the tree. `unreadable_fields` names the fields
- *  whose stored value the core does not read for the field's current type.
+ *  nowhere (below a deleted project), is absent unless `include_deleted`; a project is
+ *  never an item. `parent` is the node the item is shown under: its parent in the tree, or
+ *  the nearest live ancestor when that parent is deleted; with `include_deleted` it is the
+ *  parent in the tree. `unreadable_fields` names the fields whose stored value the core does
+ *  not read for the field's current type.
  */
 ({ type: "get_item"; id: NodeId; include_deleted?: boolean }) & { entity?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
@@ -2434,10 +2608,11 @@ export type Query_Deserialize =
  *  (the workspace's views are not among them, and neither is a view of another project). The
  *  project is not looked up: a project that does not exist, or was deleted, has the views
  *  that name it. A view that cannot be read is not in `views` but in `unreadable`, in every
- *  answer, whatever the scope and `include_deleted` (its scope is not known). The views are
- *  read from the document and returned as stored: a view whose filter, sort, grouping or
- *  columns name a deleted or missing field, status, person or project is listed unchanged,
- *  and a read writes nothing. The answer is [`QueryResult::Views`].
+ *  answer, whatever the scope and `include_deleted` (its scope is not known); one stored
+ *  under a key that is not a view ID is in neither, only in `Core::unreadable_rows`. The
+ *  views are read from the document and returned as stored: a view whose filter, sort,
+ *  grouping or columns name a deleted or missing field, status, person or project is listed
+ *  unchanged, and a read writes nothing. The answer is [`QueryResult::Views`].
  */
 ({ type: "list_views"; scope?: NodeId | null; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
 /**
@@ -2456,17 +2631,17 @@ export type Query_Deserialize =
  *    whose ends are in two projects (an item was moved after it was written) belongs to
  *    neither.
  *  - A deleted dependency is left out unless `include_deleted`.
- *  - A dependency with an end that is deleted, shown nowhere (below a deleted project, or a
- *    subtask whose task is deleted) or not an item (a project, or a node the document does
- *    not hold) is left out unless `include_deleted`: it is hidden and not removed, so
- *    restoring the item brings the dependency back with no write. With `include_deleted`
- *    the end that is not an item has no node on its row, and the state is
- *    [`Unscheduled`](DependencyState::Unscheduled).
+ *  - A dependency with an end that is deleted, shown nowhere (below a deleted project) or
+ *    not an item (a project, or a node the document does not hold) is left out unless
+ *    `include_deleted`: it is hidden and not removed, so restoring the item brings the
+ *    dependency back with no write. With `include_deleted` the end that is not an item has
+ *    no node on its row, and the state is [`Unscheduled`](DependencyState::Unscheduled).
  *  - Of two live rows for one pair of ends (two replicas added the dependency concurrently),
  *    the earlier by `(created_at, id)` is listed and the other is not, whatever
  *    `include_deleted` says. A deleted row for the pair does not hide a live one.
  *  - A row that cannot be read is not in `dependencies` but in `unreadable`, in every
- *    answer, whatever the project and `include_deleted` (its ends are not known).
+ *    answer, whatever the project and `include_deleted` (its ends are not known); one stored
+ *    under a key that is not a dependency ID is in neither, only in `Core::unreadable_rows`.
  */
 ({ type: "list_dependencies"; project: NodeId; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; scope?: never; since?: never } | 
 /**
@@ -2496,8 +2671,9 @@ export type Query_Serialize =
 /**  The peers that wrote to the workspace, and the person and client behind each. */
 ({ type: "peers" }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
- *  The people of the workspace, in creation order; deleted ones only with `include_deleted`
- *  (an assignee that was deleted is resolved through it).
+ *  The people of the workspace, in ID order; deleted ones only with `include_deleted` (an
+ *  assignee that was deleted is resolved through it). ID order is not creation order: the
+ *  person of an agent identity has a derived ID, which sorts before every generated one.
  */
 ({ type: "list_people"; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**  The projects, in list order; deleted ones only with `include_deleted`. */
@@ -2523,11 +2699,11 @@ export type Query_Serialize =
 ({ type: "get_project"; id: NodeId }) & { entity?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  One epic, task or subtask with its description. A deleted item, and one that is shown
- *  nowhere (below a deleted project, or a subtask whose task is deleted), is absent unless
- *  `include_deleted`; a project is never an item. `parent` is the node the item is shown
- *  under: its parent in the tree, or the nearest live ancestor when that parent is deleted;
- *  with `include_deleted` it is the parent in the tree. `unreadable_fields` names the fields
- *  whose stored value the core does not read for the field's current type.
+ *  nowhere (below a deleted project), is absent unless `include_deleted`; a project is
+ *  never an item. `parent` is the node the item is shown under: its parent in the tree, or
+ *  the nearest live ancestor when that parent is deleted; with `include_deleted` it is the
+ *  parent in the tree. `unreadable_fields` names the fields whose stored value the core does
+ *  not read for the field's current type.
  */
 ({ type: "get_item"; id: NodeId; include_deleted: boolean }) & { entity?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
@@ -2641,10 +2817,11 @@ export type Query_Serialize =
  *  (the workspace's views are not among them, and neither is a view of another project). The
  *  project is not looked up: a project that does not exist, or was deleted, has the views
  *  that name it. A view that cannot be read is not in `views` but in `unreadable`, in every
- *  answer, whatever the scope and `include_deleted` (its scope is not known). The views are
- *  read from the document and returned as stored: a view whose filter, sort, grouping or
- *  columns name a deleted or missing field, status, person or project is listed unchanged,
- *  and a read writes nothing. The answer is [`QueryResult::Views`].
+ *  answer, whatever the scope and `include_deleted` (its scope is not known); one stored
+ *  under a key that is not a view ID is in neither, only in `Core::unreadable_rows`. The
+ *  views are read from the document and returned as stored: a view whose filter, sort,
+ *  grouping or columns name a deleted or missing field, status, person or project is listed
+ *  unchanged, and a read writes nothing. The answer is [`QueryResult::Views`].
  */
 ({ type: "list_views"; scope: NodeId | null; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
 /**
@@ -2663,17 +2840,17 @@ export type Query_Serialize =
  *    whose ends are in two projects (an item was moved after it was written) belongs to
  *    neither.
  *  - A deleted dependency is left out unless `include_deleted`.
- *  - A dependency with an end that is deleted, shown nowhere (below a deleted project, or a
- *    subtask whose task is deleted) or not an item (a project, or a node the document does
- *    not hold) is left out unless `include_deleted`: it is hidden and not removed, so
- *    restoring the item brings the dependency back with no write. With `include_deleted`
- *    the end that is not an item has no node on its row, and the state is
- *    [`Unscheduled`](DependencyState::Unscheduled).
+ *  - A dependency with an end that is deleted, shown nowhere (below a deleted project) or
+ *    not an item (a project, or a node the document does not hold) is left out unless
+ *    `include_deleted`: it is hidden and not removed, so restoring the item brings the
+ *    dependency back with no write. With `include_deleted` the end that is not an item has
+ *    no node on its row, and the state is [`Unscheduled`](DependencyState::Unscheduled).
  *  - Of two live rows for one pair of ends (two replicas added the dependency concurrently),
  *    the earlier by `(created_at, id)` is listed and the other is not, whatever
  *    `include_deleted` says. A deleted row for the pair does not hide a live one.
  *  - A row that cannot be read is not in `dependencies` but in `unreadable`, in every
- *    answer, whatever the project and `include_deleted` (its ends are not known).
+ *    answer, whatever the project and `include_deleted` (its ends are not known); one stored
+ *    under a key that is not a dependency ID is in neither, only in `Core::unreadable_rows`.
  */
 ({ type: "list_dependencies"; project: NodeId; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; scope?: never; since?: never } | 
 /**
@@ -3120,7 +3297,7 @@ export type ViewList = ViewList_Serialize | ViewList_Deserialize;
 export type ViewList_Deserialize = {
 	/**  The views asked for, by `rank`, then ID. */
 	views: SavedView_Deserialize[],
-	/**  The views of the document that could not be read, by ID, whatever was asked for. */
+	/**  The views stored under a view ID that could not be read, by ID, whatever was asked for. */
 	unreadable: UnreadableView[],
 };
 
@@ -3128,7 +3305,7 @@ export type ViewList_Deserialize = {
 export type ViewList_Serialize = {
 	/**  The views asked for, by `rank`, then ID. */
 	views: SavedView_Serialize[],
-	/**  The views of the document that could not be read, by ID, whatever was asked for. */
+	/**  The views stored under a view ID that could not be read, by ID, whatever was asked for. */
 	unreadable: UnreadableView[],
 };
 
@@ -3225,8 +3402,9 @@ export type WorkspaceInfo_Deserialize = {
 	 */
 	person: Person_Deserialize,
 	/**
-	 *  Whether every change is refused: the workspace was written by a newer Keel, or an older
-	 *  one has it open (see `older_writer`).
+	 *  Whether every change is refused: the workspace was written by a newer Keel, an older one
+	 *  has it open (see `older_writer`), or its newest snapshot is damaged or of another
+	 *  workspace (see `damaged_snapshot`).
 	 */
 	read_only: boolean,
 	/**
@@ -3234,6 +3412,12 @@ export type WorkspaceInfo_Deserialize = {
 	 *  read-only; absent for any other workspace.
 	 */
 	older_writer?: Client | null,
+	/**
+	 *  What to tell the person when the newest snapshot is damaged or of another workspace and
+	 *  the workspace was opened from an older one: the files, and that changes may be missing.
+	 *  Absent for any other workspace.
+	 */
+	damaged_snapshot?: string | null,
 };
 
 /**  The open workspace and who the app acts as in it. */
@@ -3248,8 +3432,9 @@ export type WorkspaceInfo_Serialize = {
 	 */
 	person: Person_Serialize,
 	/**
-	 *  Whether every change is refused: the workspace was written by a newer Keel, or an older
-	 *  one has it open (see `older_writer`).
+	 *  Whether every change is refused: the workspace was written by a newer Keel, an older one
+	 *  has it open (see `older_writer`), or its newest snapshot is damaged or of another
+	 *  workspace (see `damaged_snapshot`).
 	 */
 	read_only: boolean,
 	/**
@@ -3257,6 +3442,12 @@ export type WorkspaceInfo_Serialize = {
 	 *  read-only; absent for any other workspace.
 	 */
 	older_writer?: Client,
+	/**
+	 *  What to tell the person when the newest snapshot is damaged or of another workspace and
+	 *  the workspace was opened from an older one: the files, and that changes may be missing.
+	 *  Absent for any other workspace.
+	 */
+	damaged_snapshot?: string,
 };
 
 /**  What `workspace_restore` came to, where it did not fail. */
@@ -3306,10 +3497,17 @@ export type WorkspaceSummary_Deserialize = {
 	 */
 	name?: string | null,
 	/**
-	 *  Whether a newer Keel wrote the document, so that [`Core::open`](crate::Core::open) opens
-	 *  it read-only.
+	 *  Whether [`Core::open`](crate::Core::open) opens it read-only: a newer Keel wrote the
+	 *  document, or `damaged_snapshot` has a reason.
 	 */
 	read_only: boolean,
+	/**
+	 *  What to tell the person when the newest snapshot is damaged or of another workspace, so
+	 *  that the workspace is read from an older one: the files, and that changes may be missing
+	 *  ([`Core::damaged_snapshot_notice`](crate::Core::damaged_snapshot_notice)). Absent for
+	 *  any other workspace.
+	 */
+	damaged_snapshot?: string | null,
 	/**
 	 *  Why the folder cannot be read as a workspace, in words to show a person; `None` for a
 	 *  workspace that can be opened. A workspace with a problem has no name, and it may not open.
@@ -3332,10 +3530,17 @@ export type WorkspaceSummary_Serialize = {
 	 */
 	name: string | null,
 	/**
-	 *  Whether a newer Keel wrote the document, so that [`Core::open`](crate::Core::open) opens
-	 *  it read-only.
+	 *  Whether [`Core::open`](crate::Core::open) opens it read-only: a newer Keel wrote the
+	 *  document, or `damaged_snapshot` has a reason.
 	 */
 	read_only: boolean,
+	/**
+	 *  What to tell the person when the newest snapshot is damaged or of another workspace, so
+	 *  that the workspace is read from an older one: the files, and that changes may be missing
+	 *  ([`Core::damaged_snapshot_notice`](crate::Core::damaged_snapshot_notice)). Absent for
+	 *  any other workspace.
+	 */
+	damaged_snapshot?: string,
 	/**
 	 *  Why the folder cannot be read as a workspace, in words to show a person; `None` for a
 	 *  workspace that can be opened. A workspace with a problem has no name, and it may not open.

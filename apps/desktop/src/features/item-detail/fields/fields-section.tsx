@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { createContext, type ReactNode, useContext } from "react";
 import { Button } from "@/components/ui/button";
 import { DateEditor, formatLocalDate } from "@/features/items/editors/date";
 import { ErrorState } from "@/features/shell/states";
@@ -14,7 +14,7 @@ import { useReadOnly } from "@/lib/read-only";
 import { useCoreQuery } from "@/lib/use-core";
 import { NoValue, PropertyList, PropertyRow, PropertyRowSkeleton, ValueButton } from "../property-row";
 import { useItemEdits } from "../use-item-edits";
-import { type Held, heldOf } from "./field-value";
+import { type Held, heldOf, valueName } from "./field-value";
 import { CheckboxEditor, PersonFieldEditor } from "./person-checkbox";
 import { MultiSelectEditor, SingleSelectEditor } from "./select";
 import { NumberEditor, TextEditor } from "./text-number";
@@ -25,13 +25,28 @@ export type FieldsActions = {
   onOpenProjectSettings: (project: NodeId) => void;
 };
 
+/**
+ * Whether the rows carry `data-field`, by which the alert of a missing required field finds the
+ * row to fill in. The page of an item turns it off while a panel is open over it, so that the
+ * alert of the panel finds the panel's own row.
+ */
+export const FieldAnchors = createContext(true);
+
 function LoadingFields() {
   return (
-    <div aria-label="Loading custom fields" className="flex flex-col gap-1" role="status">
-      <PropertyRowSkeleton />
-      <PropertyRowSkeleton />
+    <div aria-label="Loading custom fields" role="status">
+      <PropertyList>
+        <PropertyRowSkeleton />
+        <PropertyRowSkeleton />
+      </PropertyList>
     </div>
   );
+}
+
+/** The text an edit of a field that is typed into sends; nothing for a field that is chosen from. */
+function typedText(field: FieldDef_Serialize, value: JsonValue | null): string | undefined {
+  const typed = ["text", "number", "url"].includes(field.field_type);
+  return typed ? String(value ?? "") : undefined;
 }
 
 const UNREADABLE_HINT =
@@ -74,13 +89,19 @@ function FieldEditor({
       return <NumberEditor {...props} value={valueOf<number | null>(held, asNumber, null)} />;
     case "date": {
       const date = valueOf<string | null>(held, asString, null);
+      const shown = date === null ? null : formatLocalDate(date);
       return (
         <DateEditor
           label={field.name}
           onChange={(next) => void onSet(next)}
           trigger={
-            <ValueButton aria-label={field.name} disabled={disabled}>
-              {date === null ? <NoValue /> : <time dateTime={date}>{formatLocalDate(date)}</time>}
+            <ValueButton
+              aria-invalid={invalid}
+              aria-label={valueName(field.name, shown)}
+              className="aria-invalid:border-destructive/36"
+              disabled={disabled}
+            >
+              {date === null ? <NoValue /> : <time dateTime={date}>{shown}</time>}
             </ValueButton>
           }
           value={date}
@@ -119,6 +140,7 @@ export function ItemFields({
   const people = useCoreQuery({ type: "list_people", include_deleted: true }, "people");
   const { run, errors } = useItemEdits();
   const readOnly = useReadOnly();
+  const anchored = useContext(FieldAnchors);
 
   const failure = fields.error ?? people.error;
   if (failure) {
@@ -136,7 +158,7 @@ export function ItemFields({
   if (!fields.data || !people.data) return <LoadingFields />;
   if (fields.data.length === 0) {
     return (
-      <div className="mt-2 flex flex-col items-start gap-1 border-t pt-3">
+      <div className="flex flex-col items-start gap-1">
         <p className="font-medium text-ui">No custom fields enabled for this project</p>
         <p className="text-muted-foreground text-xs">
           Custom fields are enabled in the project's settings.
@@ -157,7 +179,9 @@ export function ItemFields({
         const key = `field:${field.id}` as const;
         return (
           <PropertyRow
-            data-field={field.id}
+            // An address needs the width: in a list of two columns its row takes both.
+            className={field.field_type === "url" ? "@lg:col-span-2" : undefined}
+            data-field={anchored ? field.id : undefined}
             error={errors[key]}
             hint={held.kind === "unreadable" ? UNREADABLE_HINT : undefined}
             key={field.id}
@@ -170,7 +194,11 @@ export function ItemFields({
               held={held}
               invalid={errors[key] !== undefined}
               onSet={(value) =>
-                run(key, { type: "set_field_value", item: node.id, field: field.id, value })
+                run(
+                  key,
+                  { type: "set_field_value", item: node.id, field: field.id, value },
+                  { name: `field "${field.name}"`, typed: typedText(field, value) },
+                )
               }
               people={personById}
             />

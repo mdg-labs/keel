@@ -19,7 +19,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/c
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/features/shell/states";
 import type { Workflow_Serialize } from "@/lib/bindings.gen";
-import { CoreError } from "@/lib/core";
+import { CoreError, isOutcomeUnknown } from "@/lib/core";
 import { coreQueryKey } from "@/lib/query-client";
 import { useCoreQuery } from "@/lib/use-core";
 import {
@@ -85,6 +85,11 @@ function CreateProjectForm({
       await client.refetchQueries({ queryKey: coreQueryKey({ type: "list_projects" }), exact: true });
       onCreated(done.created.find((entity) => entity.type === "project")?.id ?? null);
     } catch (failure) {
+      // The project may be there, so the form does not offer it again (`execute` says why).
+      if (isOutcomeUnknown(failure)) {
+        onCreated(null);
+        return;
+      }
       const at = failure instanceof CoreError ? refusedField(failure) : null;
       const message = failure instanceof Error ? failure.message : String(failure);
       if (at) setErrors({ [at]: message });

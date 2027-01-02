@@ -3,7 +3,7 @@
 use keel_domain::{
     AuthorContext, Client, CommandId, DependencyError, FieldError, FieldId, FieldType, FilterError,
     KeyError, NodeError, NodeId, NodeKind, OptionId, PersonError, PersonId, ProjectKey, RankError,
-    ReadError, StatusId, ViewError, ViewId, WorkflowError, WorkflowId, WorkspaceError,
+    ReadError, Sha256Hex, StatusId, ViewError, ViewId, WorkflowError, WorkflowId, WorkspaceError,
 };
 use keel_store::StoreError;
 use serde::{Serialize, Serializer};
@@ -70,6 +70,16 @@ pub enum ValidationError {
     /// The data folder holds several workspaces and no text named one.
     #[error("the data folder holds several workspaces; name one by its ID or its name{candidates}")]
     WorkspaceNotChosen { candidates: Candidates },
+    /// A text names no workspace while a workspace is read from an older snapshot, so it may be
+    /// that one's name, given in what the older state lacks. `candidates` are the workspaces of
+    /// the data folder, those first, each with what was passed over.
+    #[error(
+        "no workspace can be told to be {text:?}: a workspace that is read from an older snapshot may have been given that name in what is missing; name it by its ID{candidates}"
+    )]
+    WorkspaceNameUnknown {
+        text: String,
+        candidates: Candidates,
+    },
     /// The folders hold one workspace more than once (a workspace folder that was copied), so
     /// none of them is chosen, whether by the workspace's ID, by a name or without a text.
     #[error(
@@ -171,6 +181,14 @@ pub enum ValidationError {
     /// told to replace, or the destination is inside the workspace folder.
     #[error("{0}")]
     BackupDestination(String),
+    /// A file other than a backup is not written into the workspace folder, where it could
+    /// replace one of the workspace's own (see `lies_in_workspace`). `written` is what was to
+    /// be written.
+    #[error("{destination} is inside the workspace folder; {written} is written outside it")]
+    InsideWorkspace {
+        destination: String,
+        written: &'static str,
+    },
     /// A file to restore is not a whole backup: it is damaged, was cut off, or is something
     /// else.
     #[error("{path} is not a backup Keel can use: {reason}")]
@@ -190,6 +208,15 @@ pub enum ValidationError {
     /// cannot tell of whether one has.
     #[error("{folder} is not set aside: {reason}")]
     WorkspaceInUse { folder: String, reason: String },
+    /// The name of an attachment is a file name: it is shown to people and offered when the
+    /// content is saved.
+    #[error("{0:?} is not an attachment's file name: it is empty or holds a path separator")]
+    AttachmentName(String),
+    /// A reference is only written to content the attachment store holds.
+    #[error("the attachment store holds no content {0}")]
+    BlobNotStored(Sha256Hex),
+    #[error("the file is larger than the {limit} bytes an attachment can have")]
+    AttachmentTooLarge { limit: u64 },
     /// A file to import cannot be read as a table at all: it is too large, has too many rows or
     /// columns, its header is not UTF-8, its quotes do not balance.
     #[error("the file cannot be imported: {0}")]
@@ -216,6 +243,7 @@ pub enum ResolveKind {
     Option,
     View,
     Workspace,
+    Attachment,
 }
 
 impl fmt::Display for ResolveKind {
@@ -230,6 +258,7 @@ impl fmt::Display for ResolveKind {
             Self::Option => "option",
             Self::View => "view",
             Self::Workspace => "workspace",
+            Self::Attachment => "attachment",
         })
     }
 }
@@ -299,6 +328,17 @@ pub enum KeelError {
         doc_version: u32,
         supported: u32,
     },
+    /// The newest snapshot is damaged or of another workspace and the workspace was opened from an
+    /// older one, so changes may be missing: it can be read, and nothing is written. The message
+    /// names the files. Also for a running core whose folder no longer gives back the document
+    /// it holds; the message then says why and how to save it. A client receives it as
+    /// `read_only`.
+    #[error("{message}")]
+    DamagedSnapshot {
+        message: String,
+        doc_version: u32,
+        supported: u32,
+    },
     /// The workspace was to be migrated and the backup that comes first could not be written:
     /// nothing was migrated, and it was not opened. A client receives it as `storage`.
     #[error("{}", keel_store::migration_backup_message(*.from, .reason))]
@@ -349,6 +389,15 @@ impl From<StoreError> for KeelError {
                 supported,
             } => Self::OlderWriter {
                 writer,
+                doc_version,
+                supported,
+            },
+            StoreError::DamagedSnapshot {
+                message,
+                doc_version,
+                supported,
+            } => Self::DamagedSnapshot {
+                message,
                 doc_version,
                 supported,
             },
@@ -403,8 +452,9 @@ enum KeelErrorWire {
         id: String,
         message: String,
     },
-    /// The workspace was written by a newer Keel, or an older one has it open while it is still
-    /// to be migrated: it can be read and not changed. The message says which.
+    /// The workspace was written by a newer Keel, an older one has it open while it is still to
+    /// be migrated, or its newest snapshot is damaged or of another workspace: it can be read and
+    /// not changed. The message says which.
     ReadOnly {
         doc_version: u32,
         supported: u32,
@@ -444,6 +494,11 @@ impl Serialize for KeelError {
                 supported,
             }
             | Self::OlderWriter {
+                doc_version,
+                supported,
+                ..
+            }
+            | Self::DamagedSnapshot {
                 doc_version,
                 supported,
                 ..

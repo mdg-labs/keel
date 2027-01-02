@@ -38,3 +38,11 @@ This ADR fixes the shape of the server so phase-1 choices do not contradict it.
 Key management and device pairing, revocation and key rotation, compaction of the server mailbox,
 whether permissions can be enforced at all when the server cannot read content (likely
 client-side checks plus signature checks on the server), and the protocol for attachment upload.
+
+## Implementation notes
+
+- What sync delivers is untrusted input: whoever added an attachment chose its file name and its
+  content. Opening one therefore never runs it: the shell opens only the document,
+  picture, audio, video and archive types listed in [the design guide](../design.md) 6.5 and
+  refuses every other name, which leaves "Save as…". It does so for every attachment, since a
+  reference does not record the device it came from. The content of an attachment is not scanned.

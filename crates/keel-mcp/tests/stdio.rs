@@ -734,6 +734,47 @@ fn a_workspace_a_newer_keel_wrote_is_read_with_a_note_on_every_answer() {
     );
 }
 
+#[test]
+fn a_damaged_newest_snapshot_is_told_at_the_start_and_on_every_answer() {
+    let data = TempDir::new();
+    drop(home(&data));
+    let (damaged, older) = damage_newest_snapshot(&folder(&data, "Home"));
+    let told = |message: &str| {
+        message.contains(&format!("doc/{damaged} is damaged"))
+            && message.contains(&format!("the older doc/{older}"))
+            && message.contains("changes made after that older snapshot may be missing")
+    };
+    let mut mcp = Mcp::start(&data);
+
+    for tool in ["list_projects", "list_tasks", "get_activity"] {
+        let result = mcp.call(tool, &json!({}));
+        assert_eq!(result["isError"], false, "{tool}: {result}");
+        let noted = notes(&result);
+        assert_eq!(noted.len(), 1, "{tool}: {noted:?}");
+        assert!(told(&noted[0]), "{tool}: {noted:?}");
+        let answer = result["structuredContent"].to_string();
+        assert!(!answer.contains("Newer"), "{tool}: {answer}");
+    }
+    let refused = mcp.call(
+        "create_project",
+        &json!({"name": "Orchard", "key_prefix": "ORC"}),
+    );
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert_eq!(
+        refused["structuredContent"]["kind"], "read_only",
+        "{refused}"
+    );
+    assert!(
+        told(refused["structuredContent"]["message"].as_str().unwrap()),
+        "{refused}"
+    );
+    assert_eq!(notes(&refused).len(), 1, "{refused}");
+
+    assert_eq!(mcp.close(), 0, "{}", mcp.stderr());
+    let at_start = mcp.stderr();
+    assert!(told(&at_start), "{at_start}");
+}
+
 // ---- reading changes nothing ----------------------------------------------------------------
 
 #[test]
@@ -858,6 +899,42 @@ fn run_to_end(data: &TempDir, args: &[&str], envs: &[(&str, &str)]) -> (i32, Str
         String::from_utf8(output.stdout).unwrap(),
         String::from_utf8(output.stderr).unwrap(),
     )
+}
+
+#[test]
+fn the_workspaces_the_server_lists_say_which_is_behind_a_snapshot_it_passed_over() {
+    let data = TempDir::new();
+    drop(create(&data, "Older name"));
+    let workspace = folder(&data, "Older name");
+    let (damaged, _) = damage_newest_snapshot(&workspace);
+    drop(create(&data, "Work"));
+    let reason = format!("read-only: the newest snapshot doc/{damaged} is damaged");
+
+    // No choice: the server says which workspaces there are.
+    let (code, stdout, stderr) = run_to_end(&data, &[], &[]);
+    assert_eq!((code, stdout.as_str()), (1, ""), "{stderr}");
+    assert!(stderr.contains(&reason), "{stderr}");
+
+    // A name none of them has may be the damaged one's, so the answer says that, not that
+    // nothing matches.
+    let (code, stdout, stderr) = run_to_end(&data, &["--workspace", "Renamed since"], &[]);
+    assert_eq!((code, stdout.as_str()), (1, ""), "{stderr}");
+    assert!(
+        stderr.contains(&reason)
+            && stderr.contains("name it by its ID")
+            && !stderr.contains("no workspace matches"),
+        "{stderr}"
+    );
+
+    // The name the older state holds still chooses it.
+    let mut mcp = Mcp::spawn(&data, &["--workspace", "Older name"], &[]);
+    mcp.initialize();
+    let answer = mcp.call("list_projects", &json!({}));
+    assert!(
+        notes(&answer).iter().any(|note| note.contains(&damaged)),
+        "{answer}"
+    );
+    assert_eq!(mcp.close(), 0, "{}", mcp.stderr());
 }
 
 #[test]

@@ -27,8 +27,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust stable
-        run: rustup toolchain install stable --profile minimal
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --profile minimal
 
       - name: Refuse a tag that differs from the versions in the tree
         run: bash scripts/check-versions.sh "$GITHUB_REF_NAME"

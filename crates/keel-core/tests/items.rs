@@ -1514,7 +1514,7 @@ mod items {
         let mut retired = field_def(4, "Retired", FieldType::Text, true);
         retired.tombstone = Some(Tombstone::new(Timestamp::from_millis(5), person(1)));
         // The definitions and the project's enabled fields are written below the command
-        // layer: their commands come later.
+        // layer, which lets the test choose the field IDs.
         seed(&dir, 1, |doc| {
             for field in [&team, &points, &spare, &retired] {
                 doc.put_field(field)?;

@@ -75,14 +75,14 @@ export function useProjectDependencies(project: NodeId) {
 export function useDependencyCommands() {
   const command = useCoreCommand();
 
-  /** Sends `run`; on a failure shows `failed` with the message, except for a read-only refusal, which has its own toast. */
+  /** Sends `run`; on a failure shows `failed` with the message, except for a read-only refusal and an unknown outcome, which have their own toast. */
   async function send(run: Parameters<typeof command.mutateAsync>[0], failed: string) {
     const switches = workspaceSwitches();
     try {
       return await command.mutateAsync(run);
     } catch (failure) {
       if (switches !== workspaceSwitches()) return null;
-      if (failure instanceof CoreError && failure.readOnly) return null;
+      if (failure instanceof CoreError && (failure.readOnly || failure.outcomeUnknown)) return null;
       const message = failure instanceof Error ? failure.message : String(failure);
       toastManager.add({ type: "error", title: failed, description: message });
       return null;

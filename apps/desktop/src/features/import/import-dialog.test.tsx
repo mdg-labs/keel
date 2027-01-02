@@ -201,6 +201,73 @@ describe("Import from CSV", () => {
     expect(shell.state.items.map((item) => item.start_date)).toEqual(["2027-04-01", null]);
   });
 
+  it("previews each row's priority, and sets an ignored column back to Priority", async () => {
+    const shell = seed();
+    shell.state.csvFiles.set(FILE, {
+      header: ["title", "priority"],
+      rows: [
+        ["Plant beans", " HIGH "],
+        ["Water them", ""],
+      ],
+    });
+    await startFromMenu();
+    const high = preview().getByRole("cell", { name: "High", exact: true });
+
+    await expect.element(targetOf(2, "priority")).toHaveTextContent("Priority");
+    await expect.element(high).toBeInTheDocument();
+    expect(high.element().querySelector("[data-priority=high]")).not.toBeNull();
+
+    await choose(2, "priority", "Ignore");
+    await expect.element(high).not.toBeInTheDocument();
+
+    await choose(2, "priority", "Priority");
+    await expect
+      .poll(() => calls(shell, "import_csv_plan").at(-1))
+      .toEqual({
+        path: FILE,
+        project: "p1",
+        mapping: [{ position: 1, column: "priority", target: "priority" }],
+      });
+    await expect.element(targetOf(2, "priority")).toHaveTextContent("Priority");
+    await expect.element(high).toBeInTheDocument();
+  });
+
+  it("offers Priority for a column of another name", async () => {
+    const shell = seed();
+    shell.state.csvFiles.set(FILE, {
+      header: ["title", "Urgency"],
+      rows: [["Plant beans", "urgent"]],
+    });
+    await startFromMenu();
+
+    await choose(2, "Urgency", "Priority");
+
+    await expect
+      .element(preview().getByRole("cell", { name: "Urgent", exact: true }))
+      .toBeInTheDocument();
+  });
+
+  it("creates each task with the priority the preview showed for its row", async () => {
+    const shell = seed();
+    shell.state.csvFiles.set(FILE, {
+      header: ["title", "priority"],
+      rows: [
+        ["Plant beans", "high"],
+        ["Water them", ""],
+        ["Mend the fence", "Urgent"],
+      ],
+    });
+    await startFromMenu();
+    await importButton().click();
+    await expect.element(text("3 tasks created")).toBeInTheDocument();
+
+    expect(shell.state.items.map((item) => [item.title, item.priority])).toEqual([
+      ["Plant beans", "high"],
+      ["Water them", null],
+      ["Mend the fence", "urgent"],
+    ]);
+  });
+
   it("lists every problem with row, column and reason, and imports only once there is none", async () => {
     const shell = seed();
     shell.state.csvFiles.set(FILE, {
@@ -217,7 +284,7 @@ describe("Import from CSV", () => {
         .slice(1)
         .map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent));
     await expect.poll(rows).toEqual([
-      ["1", "—", 'no column is the title; name one with --map "<column>=title"'],
+      ["1", "—", "no column is the title; choose Title for a column under Columns"],
       ["2", "due", '"in spring" is not a date YYYY-MM-DD'],
     ]);
     await expect.element(importButton()).toBeDisabled();
@@ -229,6 +296,22 @@ describe("Import from CSV", () => {
     await choose(2, "due", "Ignore");
     await expect.element(problems()).not.toBeInTheDocument();
     await expect.element(importButton()).toBeEnabled();
+  });
+
+  it("points at the column control when the title column is ignored", async () => {
+    seed();
+    await startFromMenu();
+
+    await choose(1, "title", "Ignore");
+
+    await expect
+      .element(
+        text(
+          "the import needs a title and this column is ignored; choose Title for it or for another column under Columns",
+        ),
+      )
+      .toBeInTheDocument();
+    await expect.element(importButton()).toBeDisabled();
   });
 
   it("says how many problems are not listed", async () => {
@@ -434,13 +517,25 @@ describe("Import from CSV", () => {
     await expect.element(importButton()).toBeEnabled();
     shell.state.failNext.set("import_csv_apply", () => {
       shell.state.closed = true;
-      throw { kind: "workspace_closed", message: "storage: the disk is gone" };
+      throw { kind: "workspace_closed", message: "storage: the disk is gone", outcome_unknown: false };
     });
     await importButton().click();
 
     await expect.element(text("The import failed")).toBeInTheDocument();
     await expect.element(text("storage: the disk is gone")).toBeInTheDocument();
     await expect.element(dialog()).not.toBeInTheDocument();
+  });
+
+  it("does not say that the import failed when a closed workspace leaves that unknown", async () => {
+    const shell = seed();
+    await startFromMenu();
+    await expect.element(importButton()).toBeEnabled();
+    shell.state.writeFails.set("import_csv_apply", "unknown_closed");
+    await importButton().click();
+
+    await expect.element(text("It is not known whether the tasks were created")).toBeInTheDocument();
+    await expect.element(dialog()).not.toBeInTheDocument();
+    expect(text("The import failed").elements()).toHaveLength(0);
   });
 
   it("imports nothing once the open workspace has become read-only, and says why", async () => {

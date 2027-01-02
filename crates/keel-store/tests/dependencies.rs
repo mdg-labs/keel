@@ -13,7 +13,7 @@ mod dependencies {
         AuthorContext, Client, Dependency, DependencyId, DependencyKind, FixedClock, PeerId,
         PersonId, SeededIdSource, Timestamp, Tombstone, WorkspaceRead,
     };
-    use keel_store::{PeerPolicy, Store, StoreError, WorkspaceDoc};
+    use keel_store::{CURRENT_SCHEMA_VERSION, PeerPolicy, Store, StoreError, WorkspaceDoc};
 
     use crate::common::{TempDir, commit, fork, id, meta, new_doc, node_id, sync};
 
@@ -144,7 +144,7 @@ mod dependencies {
     }
 
     #[test]
-    fn an_entry_that_is_not_a_row_or_has_no_dependency_id_is_a_read_error() {
+    fn an_entry_that_is_not_a_row_or_has_no_dependency_id_is_left_out_and_reported() {
         let mut doc = new_doc(1);
         let target = dependency(1, 7, 8);
         put(&mut doc, &target, 1);
@@ -161,26 +161,25 @@ mod dependencies {
                 ..
             })
         ));
-        assert!(matches!(
-            not_a_row.dependencies(),
-            Err(StoreError::Malformed {
-                entity: "dependency",
-                ..
-            })
-        ));
+        let stored = not_a_row.dependencies().unwrap();
+        assert_eq!(stored.dependencies, []);
+        assert_eq!(stored.unreadable.len(), 1);
+        assert_eq!(stored.unreadable[0].id, target.id);
 
         let bad_key = tampered(&mut doc, |raw| {
             raw.get_map("dependencies")
                 .insert_container("not-an-id", loro::LoroMap::new())
                 .unwrap();
         });
-        assert!(matches!(
-            bad_key.dependencies(),
-            Err(StoreError::Malformed {
-                entity: "dependency",
-                ..
-            })
-        ));
+        let stored = bad_key.dependencies().unwrap();
+        assert_eq!(stored.dependencies.len(), 1, "the other row is read");
+        assert_eq!(stored.unreadable, [], "there is no ID to report it by");
+        let reported: Vec<(&str, String)> = bad_key
+            .unreadable()
+            .into_iter()
+            .map(|row| (row.entity, row.id))
+            .collect();
+        assert_eq!(reported, [("dependency", "not-an-id".to_owned())]);
     }
 
     #[test]
@@ -293,8 +292,8 @@ mod dependencies {
         // Each replica migrates on its own, then writes a dependency of its own.
         let (mut store_a, report_a) = Store::open(&a, &policy(1)).unwrap();
         let (mut store_b, report_b) = Store::open(&b, &policy(2)).unwrap();
-        assert_eq!(report_a.migrated.len(), 1);
-        assert_eq!(report_b.migrated.len(), 1);
+        assert_eq!(report_a.migrated.len(), 2);
+        assert_eq!(report_b.migrated.len(), 2);
         let (from_a, from_b) = (dependency(1, 7, 8), dependency(2, 8, 7));
         store_a
             .command(&meta(1), |doc| doc.put_dependency(&from_a))
@@ -311,7 +310,10 @@ mod dependencies {
         let (store_a, merged_a) = Store::open(&a, &policy(1)).unwrap();
         let (store_b, merged_b) = Store::open(&b, &policy(2)).unwrap();
         assert!(merged_a.migrated.is_empty() && merged_b.migrated.is_empty());
-        assert_eq!(store_a.doc().schema_version().unwrap(), 5);
+        assert_eq!(
+            store_a.doc().schema_version().unwrap(),
+            CURRENT_SCHEMA_VERSION
+        );
 
         let export = store_a.doc().canonical_export();
         assert_eq!(export, store_b.doc().canonical_export());

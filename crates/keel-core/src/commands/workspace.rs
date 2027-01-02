@@ -123,9 +123,15 @@ pub struct WorkspaceSummary {
     /// The workspace's name. `None` when the workspace cannot be read (see `problem`), and when
     /// its document has no workspace row yet.
     pub name: Option<String>,
-    /// Whether a newer Keel wrote the document, so that [`Core::open`](crate::Core::open) opens
-    /// it read-only.
+    /// Whether [`Core::open`](crate::Core::open) opens it read-only: a newer Keel wrote the
+    /// document, or `damaged_snapshot` has a reason.
     pub read_only: bool,
+    /// What to tell the person when the newest snapshot is damaged or of another workspace, so
+    /// that the workspace is read from an older one: the files, and that changes may be missing
+    /// ([`Core::damaged_snapshot_notice`](crate::Core::damaged_snapshot_notice)). Absent for
+    /// any other workspace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub damaged_snapshot: Option<String>,
     /// Why the folder cannot be read as a workspace, in words to show a person; `None` for a
     /// workspace that can be opened. A workspace with a problem has no name, and it may not open.
     pub problem: Option<String>,
@@ -146,7 +152,10 @@ pub struct WorkspaceSummary {
 ///   `read_only` is set when the document is newer than this Keel understands (the rule
 ///   [`Core::open`](crate::Core::open) opens a newer document read-only by; the listing does not
 ///   tell whether an older build would hold an older one back from being migrated, which opens
-///   read-only too), and `problem` is set when the folder
+///   read-only too). `read_only` and `damaged_snapshot` are set when the newest snapshot is
+///   damaged or of another workspace and an older one loads, as `Core::open` then reads that one;
+///   the name is the older state's, and is missing when that state has no workspace row.
+///   `problem` is set when the folder
 ///   cannot be read: a `workspace.json` that is malformed, larger than 64 KiB or of a newer
 ///   format, a document that does not load, a file that cannot be read, or a link inside the
 ///   workspace. One workspace with a problem never hides the others.
@@ -208,6 +217,7 @@ pub fn list_workspaces(data_dir: &Path) -> Result<Vec<WorkspaceSummary>, KeelErr
                 dir,
                 name: peek.name,
                 read_only: peek.read_only,
+                damaged_snapshot: peek.damaged_snapshot,
                 problem: peek.problem,
             });
         }
@@ -230,7 +240,11 @@ pub fn list_workspaces(data_dir: &Path) -> Result<Vec<WorkspaceSummary>, KeelErr
 /// their number), and each combination has one:
 ///
 /// * No workspace in the data folder: [`ValidationError::NoWorkspace`].
-/// * A text that names none: [`ValidationError::NoMatch`]; one that names several workspaces
+/// * A text that names none while a workspace is read from an older snapshot (it has a
+///   `damaged_snapshot`): [`ValidationError::WorkspaceNameUnknown`], whatever that workspace is
+///   named now, because the name may have been given in what its older state lacks. It lists
+///   those workspaces first.
+/// * A text that names none otherwise: [`ValidationError::NoMatch`]; one that names several workspaces
 ///   (several names, or one name in several workspaces): [`ValidationError::Ambiguous`].
 /// * Several workspaces and no text: [`ValidationError::WorkspaceNotChosen`], unless they are all
 ///   one workspace ID in several folders (see below).
@@ -298,6 +312,18 @@ pub fn choose_workspace(
             let shown = text.map_or_else(String::new, |text| text.trim().to_owned());
             match matching[..] {
                 [at] => at,
+                [] if found
+                    .iter()
+                    .any(|summary| summary.damaged_snapshot.is_some()) =>
+                {
+                    let mut listed = found.clone();
+                    listed.sort_by_key(|summary| summary.damaged_snapshot.is_none());
+                    return Err(ValidationError::WorkspaceNameUnknown {
+                        text: shown,
+                        candidates: candidates(&listed),
+                    }
+                    .into());
+                }
                 [] => {
                     return Err(ValidationError::NoMatch {
                         kind: ResolveKind::Workspace,
@@ -467,13 +493,19 @@ fn candidates(found: &[WorkspaceSummary]) -> Candidates {
         shown: found
             .iter()
             .take(MAX_CANDIDATES)
-            .map(|summary| Candidate {
-                id: label(summary),
-                name: match (&summary.name, &summary.problem) {
+            .map(|summary| {
+                let name = match (&summary.name, &summary.problem) {
                     (Some(name), _) => name.clone(),
                     (None, Some(problem)) => format!("(cannot be read: {problem})"),
                     (None, None) => "(no name)".to_owned(),
-                },
+                };
+                Candidate {
+                    id: label(summary),
+                    name: match &summary.damaged_snapshot {
+                        Some(notice) => format!("{name} (read-only: {notice})"),
+                        None => name,
+                    },
+                }
             })
             .collect(),
         total: found.len(),
@@ -486,6 +518,7 @@ fn unlisted(dir: PathBuf, problem: String) -> WorkspaceSummary {
         dir,
         name: None,
         read_only: false,
+        damaged_snapshot: None,
         problem: Some(problem),
     }
 }

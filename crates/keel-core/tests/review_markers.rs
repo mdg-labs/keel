@@ -4,9 +4,7 @@
 
 mod common;
 
-use keel_core::{
-    Command, Core, Marker, NodeId, NodeKind, Query, QueryResult, SeededIdSource, Violation,
-};
+use keel_core::{Command, Core, Marker, NodeId, NodeKind, Query, QueryResult, SeededIdSource};
 use keel_domain::IdSourceExt;
 use keel_store::{PeerPolicy, Position, Store};
 
@@ -87,7 +85,7 @@ fn the_same_epic_has_no_marker_in_either_query_once_its_project_is_deleted() {
 }
 
 /// A task at the root of the tree and an epic below it, written below the commands: neither is
-/// in a project, and the epic is under a kind the hierarchy does not allow it under.
+/// in a project, so neither is read.
 fn epic_below_a_root_task(tmp: &TempDir) -> (Core, NodeId, NodeId) {
     let dir = tmp.path("ws");
     let mut base = create(&dir);
@@ -109,20 +107,17 @@ fn epic_below_a_root_task(tmp: &TempDir) -> (Core, NodeId, NodeId) {
 }
 
 #[test]
-fn a_node_outside_every_project_is_marked_misplaced_in_both_queries_and_still_reported() {
+fn a_node_outside_every_project_is_not_read_and_has_no_marker_in_either_query() {
     let tmp = TempDir::new();
     let (core, task, epic) = epic_below_a_root_task(&tmp);
-    assert_eq!(marked(&core), [Marker::Misplaced { node: epic }]);
-    assert_eq!(
-        marked_for(&core, &[epic]),
-        [Marker::Misplaced { node: epic }]
-    );
-    let found = core.check_invariants().unwrap();
-    for node in [task, epic] {
-        assert!(found.contains(&Violation::NotInProject { node }), "{node}");
-    }
-    assert!(found.contains(&Violation::Misplaced {
-        node: epic,
-        parent: task
-    }));
+    assert_eq!(marked(&core), []);
+    assert_eq!(marked_for(&core, &[epic]), []);
+    assert_eq!(core.check_invariants().unwrap(), []);
+    let left_out: Vec<_> = core
+        .unreadable_rows()
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.entity, row.id))
+        .collect();
+    assert_eq!(left_out, [("node", task.to_string())]);
 }

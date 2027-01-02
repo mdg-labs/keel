@@ -119,9 +119,11 @@
 //! so the document in memory is what is on disk, and the command left nothing behind. If opening
 //! again fails too, or the folder now holds another workspace than the one the core was opened
 //! with, the core is closed: every call returns [`KeelError::Storage`], naming the reason, until
-//! the workspace is opened anew. When the document read again holds a version the subscribers were
-//! not told of (a record the failed write did append, or one another process wrote), one change
-//! event without a command ID is sent; when it is the version they know, none is.
+//! the workspace is opened anew. A failure that left the document usable does not close the
+//! core and does not give the document up: see "A document the folder no longer gives back".
+//! When the document read again holds a version the subscribers were not told of (a record the
+//! failed write did append, or one another process wrote), one change event without a command ID
+//! is sent; when it is the version they know, none is.
 //!
 //! # Updates from other replicas
 //!
@@ -229,8 +231,31 @@
 //! nor indexed, queries answer from the document, and [`Core::execute`] returns
 //! [`KeelError::OlderWriter`], whose message names the older process
 //! ([`Core::older_writer_notice`]). It stays read-only until it is opened again; an open after the
-//! older process has let go migrates. The `keel-store` persistence docs say how such a process is
-//! told and which one is not seen.
+//! older process has let go migrates, also while this core is still open. The `keel-store`
+//! persistence docs say how such a process is told and how one that is still opening is kept out.
+//!
+//! # A snapshot that is passed over
+//!
+//! An open that passed over a damaged snapshot, or one of another workspace, for an older one may
+//! lack changes that were acknowledged: a compaction that wrote a snapshot removed the logs it
+//! holds. The workspace then opens read-only, neither migrated nor indexed, queries answer from
+//! the document, and [`Core::execute`] returns [`KeelError::DamagedSnapshot`], whose message names
+//! the file ([`Core::damaged_snapshot_notice`]). This holds for every open: [`Core::open`],
+//! [`Core::open_as_agent`] and the reopen after a failed write or compaction. A compaction fails,
+//! writing no snapshot and removing nothing, on such a file numbered above the snapshot the
+//! core's document is based on; when that file is the newest, the reopen that follows is how a
+//! running core comes to say it. The `keel-store` persistence docs have what such an open leaves
+//! as it is.
+//!
+//! # A document the folder no longer gives back
+//!
+//! The folder can stop holding what a running core holds: the snapshot it loaded removed or
+//! damaged from outside, next to a newer one that does not load. A core whose document is still
+//! usable after a failure (a compaction that refused, taking in changes that failed) then keeps
+//! it when the folder does not open again, or opens with less than the core holds. It is
+//! read-only from then on: queries answer from the document, [`Core::execute`] returns
+//! [`KeelError::DamagedSnapshot`] with the message [`Core::damaged_snapshot_notice`] has, and
+//! [`Core::backup`] saves the document, which is the way back.
 //!
 //! # Compaction
 //!
@@ -238,16 +263,19 @@
 //! as many records or bytes as [`CompactionPolicy`] allows. A compaction that cannot run (another
 //! process has the workspace open) or fails never fails the command that triggered it; it is
 //! tried again after the log has grown by a quarter of the record threshold. A compaction that
+//! fails for another reason than a busy or read-only workspace is followed by opening the
+//! workspace again, within the limits of the previous section. A compaction that
 //! took in the changes of processes that ended since this one loaded is followed by
 //! normalization, as an import is, before the index is brought current (one catch-up for both),
 //! and a repair that fails is reported by [`Core::normalization`] and fails nothing.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use keel_domain::{
     AuthorContext, Client, CommandId, CommitMeta, IdSourceExt, PeerId, PeerInfo, Person, PersonId,
-    Timestamp, WorkspaceId,
+    Sha256Hex, Timestamp, WorkspaceId,
 };
 use keel_store::{
     CURRENT_SCHEMA_VERSION, CreateStage, OpenReport, SkipKind, Skipped, Source, Store, StoreError,
@@ -256,13 +284,25 @@ use keel_store::{
 use serde::Serialize;
 
 use crate::agent::AgentIdentity;
-use crate::commands::{self, Command, Env, LastRanks, NewPerson, Plan, WorkspaceSummary};
+use crate::commands::{
+    self, Command, Env, LastRanks, MAX_ATTACHMENT_BYTES, NewPerson, Plan, StoredBlob,
+    WorkspaceSummary, check_file_name, media_type,
+};
 use crate::config::{CoreConfig, PeerPolicy, SharedClock, SharedIds};
 use crate::error::{Candidates, KeelError, ValidationError};
 use crate::event::{ChangeEvent, ChangeRef, ChangedEntity, Subscription, Version};
 use crate::normalize::{self, Normalized};
 use crate::pipeline::IndexPipeline;
 use crate::query::{self, Query, QueryResult};
+
+/// What [`Core::open_attachment`] found.
+#[derive(Debug)]
+pub enum AttachmentContent {
+    /// The content, open at its start.
+    Present(File),
+    /// The attachment store does not hold it.
+    Missing,
+}
 
 /// What [`Core::execute`] did.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -288,6 +328,18 @@ pub struct Executed {
     /// `None`, and when no single command puts the change back: the kinds of command that
     /// `Command::without_inverse` names, and the changes the docs of the command families name.
     pub inverse: Option<Command>,
+}
+
+/// A stored entity that is left out of every read because it cannot be read
+/// ([`Core::unreadable_rows`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadableRow {
+    /// `workspace`, `person`, `peer`, `workflow`, `field`, `view`, `dependency` or `node`.
+    pub entity: &'static str,
+    /// The key the entity is stored under; for a node its ID, or its place in the tree
+    /// (`peer@counter`) when it has no readable ID.
+    pub id: String,
+    pub reason: String,
 }
 
 /// What [`Core::import_updates`] did.
@@ -550,6 +602,7 @@ impl Core {
             at,
             by: author.person,
             ids: &ids,
+            blobs: &|_| Ok(None),
         };
         let plan = commands::plan_create(&env, workspace_id, name, first_person)?;
         let store = Store::begin_create_hooked(
@@ -594,7 +647,11 @@ impl Core {
         Ok(core)
     }
 
-    /// Opens the workspace folder `dir`. A workspace written by a newer Keel opens read-only:
+    /// Opens the workspace folder `dir`. A workspace whose newest snapshot is damaged or of
+    /// another workspace while an older one loads is opened from the older one, read-only: every command returns
+    /// [`KeelError::DamagedSnapshot`], and
+    /// [`damaged_snapshot_notice`](Self::damaged_snapshot_notice) has what to tell the user.
+    /// A workspace written by a newer Keel opens read-only:
     /// queries work, and every command returns [`KeelError::ReadOnly`]. A workspace whose
     /// document is of an older schema version than this build's, while an older build has it open
     /// for writing, opens read-only too: it is not migrated, and every command returns
@@ -821,9 +878,11 @@ impl Core {
             .ok_or_else(|| closed(self.closed_by.as_deref()))
     }
 
-    /// Whether nothing can be written to the workspace: it was written by a newer Keel, or an
+    /// Whether nothing can be written to the workspace: it was written by a newer Keel, an
     /// older build had it open for writing when it was opened with migrations pending
-    /// ([`older_writer_notice`](Self::older_writer_notice)).
+    /// ([`older_writer_notice`](Self::older_writer_notice)), it was opened past a snapshot, or
+    /// it keeps a document its folder no longer gives back
+    /// ([`damaged_snapshot_notice`](Self::damaged_snapshot_notice) for the last two).
     #[must_use]
     pub fn is_read_only(&self) -> bool {
         self.store.as_ref().is_some_and(Store::is_read_only)
@@ -843,6 +902,28 @@ impl Core {
     pub fn older_writer_notice(&self) -> Option<String> {
         self.older_writer()
             .map(|writer| keel_store::older_writer_message(writer, CURRENT_SCHEMA_VERSION))
+    }
+
+    /// What to tell a user whose workspace is read-only because its newest snapshot is damaged
+    /// or of another workspace and it was opened from an older one: the files, and that changes
+    /// made after the older one may be missing. For a core that keeps a document its folder no
+    /// longer gives back (see the module docs): why, and how to save it. It is also the message
+    /// of [`KeelError::DamagedSnapshot`]. `None` for any other core.
+    #[must_use]
+    pub fn damaged_snapshot_notice(&self) -> Option<String> {
+        self.store.as_ref().and_then(Store::damaged_snapshot_notice)
+    }
+
+    /// Whether a newer Keel wrote the document, so that this build can only read it, and a copy
+    /// of it too. `false` for a core that is closed.
+    #[must_use]
+    pub fn is_newer_document(&self) -> bool {
+        self.store.as_ref().is_some_and(|store| {
+            store
+                .doc()
+                .schema_version()
+                .is_ok_and(|version| version > CURRENT_SCHEMA_VERSION)
+        })
     }
 
     /// The peer ID this process writes as.
@@ -875,6 +956,28 @@ impl Core {
         Ok(self.store()?.doc().canonical_export())
     }
 
+    /// The stored entities that are left out of every read because they are not of the shape
+    /// Keel writes, or sit where no read can place them (ARCHITECTURE.md section 4.1); empty for
+    /// a workspace only Keel has written.
+    /// The same document gives the same list on every replica.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Storage`] when the core is closed.
+    pub fn unreadable_rows(&self) -> Result<Vec<UnreadableRow>, KeelError> {
+        Ok(self
+            .store()?
+            .doc()
+            .unreadable()
+            .into_iter()
+            .map(|row| UnreadableRow {
+                entity: row.entity,
+                id: row.id,
+                reason: row.reason,
+            })
+            .collect())
+    }
+
     /// What normalization did at the last [`open`](Self::open) or import that took in changes.
     #[must_use]
     pub const fn normalization(&self) -> &Normalized {
@@ -895,7 +998,8 @@ impl Core {
     ///
     /// # Errors
     ///
-    /// [`KeelError::Storage`] when the core is closed or the stored data is malformed.
+    /// [`KeelError::Storage`] when the core is closed, or a row the query asks for by its ID
+    /// cannot be read. A list leaves such a row out (ARCHITECTURE.md section 4.1).
     pub fn query(&self, query: &Query) -> Result<QueryResult, KeelError> {
         let reader = if self.is_read_only() {
             None
@@ -903,6 +1007,55 @@ impl Core {
             self.index.reader()
         };
         query::run(self.store()?.doc(), reader, query)
+    }
+
+    /// Puts the content of the file at `path` in the workspace's attachment store, the first
+    /// half of attaching it: [`Command::AddAttachment`] then writes the reference. It writes
+    /// nothing to the document and is not undone; content the store holds is not written again.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Validation`] when the file's name is not one an attachment can have or the
+    /// file is over [`MAX_ATTACHMENT_BYTES`](crate::MAX_ATTACHMENT_BYTES),
+    /// [`KeelError::ReadOnly`], [`KeelError::OlderWriter`] or [`KeelError::DamagedSnapshot`]
+    /// for a read-only workspace, and
+    /// [`KeelError::Storage`] when the core is closed, `path` is not a file or cannot be read, or
+    /// the content cannot be written.
+    pub fn store_blob(&mut self, path: &Path) -> Result<StoredBlob, KeelError> {
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| ValidationError::AttachmentName(path.display().to_string()))?;
+        check_file_name(file_name)?;
+        let store = self
+            .store
+            .as_mut()
+            .ok_or_else(|| closed(self.closed_by.as_deref()))?;
+        let (sha256, size) = store.store_blob(path, MAX_ATTACHMENT_BYTES)?.ok_or(
+            ValidationError::AttachmentTooLarge {
+                limit: MAX_ATTACHMENT_BYTES,
+            },
+        )?;
+        Ok(StoredBlob {
+            sha256,
+            file_name: file_name.to_owned(),
+            size,
+            media_type: media_type(file_name).to_owned(),
+        })
+    }
+
+    /// The content an attachment's `sha256` names. Content the store does not hold is an answer
+    /// of its own, not an error: the node and its reference read as they are.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Storage`] when the core is closed or the content is there and cannot be
+    /// read.
+    pub fn open_attachment(&self, sha256: &Sha256Hex) -> Result<AttachmentContent, KeelError> {
+        Ok(match self.store()?.open_blob(sha256)? {
+            Some(file) => AttachmentContent::Present(file),
+            None => AttachmentContent::Missing,
+        })
     }
 
     /// Subscribes to the changes of the document: one event per command that changed it, and one
@@ -925,6 +1078,7 @@ impl Core {
     /// person is deleted,
     /// [`KeelError::ReadOnly`] for a workspace written by a newer Keel,
     /// [`KeelError::OlderWriter`] for one an older build holds back from being migrated,
+    /// [`KeelError::DamagedSnapshot`] for one opened past a snapshot,
     /// [`KeelError::Storage`] when writing fails and the workspace, opened again from what is
     /// on disk, holds nothing of the command (it failed before its commit, or the reopened
     /// document shows that the commit did not reach the log),
@@ -963,17 +1117,24 @@ impl Core {
         if store.is_read_only() {
             let doc_version = store.doc().schema_version()?;
             let supported = CURRENT_SCHEMA_VERSION;
-            return Err(match store.older_writer() {
-                Some(writer) => KeelError::OlderWriter {
-                    writer,
-                    doc_version,
-                    supported,
+            return Err(
+                match (store.damaged_snapshot_notice(), store.older_writer()) {
+                    (Some(message), _) => KeelError::DamagedSnapshot {
+                        message,
+                        doc_version,
+                        supported,
+                    },
+                    (None, Some(writer)) => KeelError::OlderWriter {
+                        writer,
+                        doc_version,
+                        supported,
+                    },
+                    (None, None) => KeelError::ReadOnly {
+                        doc_version,
+                        supported,
+                    },
                 },
-                None => KeelError::ReadOnly {
-                    doc_version,
-                    supported,
-                },
-            });
+            );
         }
         let expected = self.config.peer_policy.author;
         if *author != expected {
@@ -994,6 +1155,7 @@ impl Core {
             at,
             by: author.person,
             ids: &ids,
+            blobs: &|sha256| store.blob_size(sha256),
         };
         let known = Self::rank_cache_for(self.rank_cache.as_ref(), store.doc());
         let (plan, ranks_after) = plan(store.doc(), &env, known)?;
@@ -1046,6 +1208,7 @@ impl Core {
             at: self.config.clock.now(),
             by: self.config.peer_policy.author.person,
             ids: &ids,
+            blobs: &|sha256| store.blob_size(sha256),
         };
         let known = Self::rank_cache_for(self.rank_cache.as_ref(), store.doc());
         Ok(plan(store.doc(), &env, known))
@@ -1071,7 +1234,12 @@ impl Core {
         let Some(seat) = &self.agent else {
             return Ok(None);
         };
-        Ok(match self.store()?.doc().get_person(seat.person)? {
+        let held = match self.store()?.doc().get_person(seat.person) {
+            // A row that cannot be read is not written over: the command runs without it.
+            Err(StoreError::Malformed { .. }) => return Ok(None),
+            held => held?,
+        };
+        Ok(match held {
             Some(person) if person.is_live() => None,
             Some(person) => {
                 return Err(ValidationError::AgentPersonDeleted {
@@ -1123,7 +1291,7 @@ impl Core {
         let committed = store.command(&meta, |doc| {
             let done = commands::apply(doc, plan, at, author.person, fail_after)?;
             // The peer is recorded by the first commit it makes.
-            if !done.entities.is_empty() && doc.get_peer(peer.peer)?.is_none() {
+            if !done.entities.is_empty() && !doc.has_peer(peer.peer) {
                 doc.put_peer(&peer)?;
             }
             applied = Some(done);
@@ -1257,7 +1425,8 @@ impl Core {
     /// [`KeelError::Validation`] when something is at `dest` and `options` does not replace it,
     /// or `dest` is inside the workspace folder. [`KeelError::Storage`] when the core is
     /// closed, a file of the workspace cannot be read or is not a plain file, a snapshot newer
-    /// than the one the workspace was loaded from is damaged, or the backup cannot be written.
+    /// than the one the workspace was loaded from is damaged (unless the core keeps a document
+    /// its folder no longer gives back, see the module docs), or the backup cannot be written.
     /// Nothing is at `dest` then that was not there before, except when the flush after the move
     /// fails: the whole backup is at `dest` and the error is returned.
     pub fn backup(
@@ -1310,10 +1479,20 @@ impl Core {
         })
     }
 
+    /// The workspace folder.
+    #[must_use]
+    pub fn folder(&self) -> &Path {
+        &self.dir
+    }
+
     /// Takes in changes another replica exported, and makes them durable before returning.
-    /// Importing is idempotent. A blob has to apply whole: one that depends on changes this
-    /// document lacks is refused, and `export_updates_since` of this document's version always
-    /// applies. A change event without a command ID is sent when the document changed, and another
+    /// An update that nests containers or values deeper than Keel writes, or leaves the workspace
+    /// ID or the schema version unreadable, is refused before anything is taken in. Any other
+    /// shape is taken in, and what cannot be read is left out of every read and listed by
+    /// [`unreadable_rows`](Self::unreadable_rows) (ARCHITECTURE.md section 4.1). Importing is
+    /// idempotent. A blob has to apply whole: one that depends on changes this document lacks is
+    /// refused, and `export_updates_since` of this document's version always applies. A change
+    /// event without a command ID is sent when the document changed, and another
     /// after the events of the repairs when a failed repair made the core read the workspace again
     /// and it holds a version the subscribers were not told of. An import
     /// that took in nothing normalizes the document again when the last normalization did not
@@ -1324,10 +1503,12 @@ impl Core {
     ///
     /// # Errors
     ///
-    /// [`KeelError::Validation`] for a blob that is damaged, is not an update or belongs to
-    /// another workspace (the document is unchanged), [`KeelError::ReadOnly`] for a read-only
+    /// [`KeelError::Validation`] for a blob that is damaged, is not an update, belongs to
+    /// another workspace or is one of the refused above (the document is unchanged),
+    /// [`KeelError::ReadOnly`] for a read-only
     /// workspace ([`KeelError::OlderWriter`] when an older build holds it back from being
-    /// migrated) and for a blob that would raise the schema version past what this Keel
+    /// migrated, [`KeelError::DamagedSnapshot`] when it was opened past a snapshot)
+    /// and for a blob that would raise the schema version past what this Keel
     /// understands, [`KeelError::Storage`] when writing fails; the workspace is then opened
     /// again.
     pub fn import_updates(&mut self, bytes: &[u8]) -> Result<Imported, KeelError> {
@@ -1335,6 +1516,10 @@ impl Core {
             .store
             .as_mut()
             .ok_or_else(|| closed(self.closed_by.as_deref()))?;
+        // A read-only store says so itself.
+        if !store.is_read_only() {
+            store.doc().check_update(bytes)?;
+        }
         let report = match store.import_updates(bytes) {
             Ok(report) => report,
             Err(err) => {
@@ -1508,6 +1693,7 @@ impl Core {
             err,
             StoreError::ReadOnly { .. }
                 | StoreError::OlderWriter { .. }
+                | StoreError::DamagedSnapshot { .. }
                 | StoreError::InvalidBlob(_)
         ) {
             self.reopen();
@@ -1531,28 +1717,46 @@ impl Core {
     }
 
     fn reopen(&mut self) {
-        // The old store holds the peer slot and the workspace lock; they are let go first. The
-        // open that follows names the slot, so that it waits a short, bounded time for the
-        // lock if its release is late, instead of writing as a new peer.
-        let released = self.store.take().map(|store| store.peer_id());
-        // A folder that was replaced by another workspace's is refused, as any other folder that
-        // cannot be opened again closes the core.
-        let policy = match released {
-            Some(peer) => self.config.store_policy().after_release_of(peer),
+        let held = self.store.take();
+        // The open that follows names the peer slot the old store lets go of, so that it waits a
+        // short, bounded time for the lock if its release is late, instead of writing as a new
+        // peer.
+        let policy = match &held {
+            Some(store) => self.config.store_policy().after_release_of(store.peer_id()),
             None => self.config.store_policy(),
         };
-        self.store = match Store::open_expecting(&self.dir, &policy, self.workspace) {
-            Ok((store, report)) => {
+        self.store = match held {
+            // A usable store holds what was acknowledged and read, which the folder may have
+            // stopped holding: it is replaced only by an open that gives all of it back.
+            Some(mut store) if store.is_usable() => {
                 Self::add_pending_damage(
                     &mut self.pending_damage,
-                    LogDamage::found_by_open(report),
+                    store
+                        .open_again(&policy)
+                        .into_iter()
+                        .filter_map(LogDamage::of),
                 );
-                self.closed_by = None;
                 Some(store)
             }
-            Err(err) => {
-                self.closed_by = Some(err.to_string());
-                None
+            unusable => {
+                // It holds the peer slot and the workspace lock; they are let go first. A
+                // folder that was replaced by another workspace's is refused, as any other
+                // folder that cannot be opened again closes the core.
+                drop(unusable);
+                match Store::open_expecting(&self.dir, &policy, self.workspace) {
+                    Ok((store, report)) => {
+                        Self::add_pending_damage(
+                            &mut self.pending_damage,
+                            LogDamage::found_by_open(report),
+                        );
+                        self.closed_by = None;
+                        Some(store)
+                    }
+                    Err(err) => {
+                        self.closed_by = Some(err.to_string());
+                        None
+                    }
+                }
             }
         };
         // What is on disk may hold a record the failed command did append: the index is

@@ -39,8 +39,10 @@ jobs:
             libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev \
             libssl-dev libayatana-appindicator3-dev librsvg2-dev
 
-      - name: Install Rust stable
-        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      # No toolchain is named, here and in the other jobs: rustup then installs the one
+      # rust-toolchain.toml pins, with the components it lists.
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --profile minimal
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -142,8 +144,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust stable
-        run: rustup toolchain install stable --profile minimal
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --profile minimal
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

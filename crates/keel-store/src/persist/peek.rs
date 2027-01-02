@@ -4,8 +4,9 @@
 //!
 //! [`peek_workspace`] reads what [`Store::open`](super::Store::open) reads (`workspace.json`,
 //! the newest snapshot that loads, every record of every log) and builds the document in
-//! memory, and it decides "read-only" with the rule `open` uses for a newer document: the
-//! document's schema version is above the newest this build migrates to. It does not look for an
+//! memory, and it decides "read-only" with two rules of `open`: the load passes over a newer
+//! snapshot that is damaged or of another workspace, or the document's schema version is above the
+//! newest this build migrates to. It does not look for an
 //! older build that would hold an older document back from being migrated, which makes `open`
 //! read-only too. What it does not do is everything `open` does
 //! besides reading:
@@ -44,7 +45,7 @@ use std::path::Path;
 use keel_domain::WorkspaceId;
 
 use super::layout::{Layout, io_err, read_creating_file, read_workspace_file};
-use super::{load_logs, snapshot};
+use super::{Fallback, load_logs, snapshot};
 use crate::entities::read_workspace_row;
 use crate::error::StoreError;
 use crate::migrate::Registry;
@@ -65,9 +66,12 @@ pub struct WorkspacePeek {
     /// The workspace's name; `None` when the workspace could not be read, or when its document
     /// has no workspace row yet.
     pub name: Option<String>,
-    /// Whether the document is newer than this Keel understands, so that it would be opened
-    /// read-only.
+    /// Whether it would be opened read-only: the document is newer than this Keel understands,
+    /// or `damaged_snapshot` has a reason.
     pub read_only: bool,
+    /// What an open would tell ([`Store::damaged_snapshot_notice`](super::Store::damaged_snapshot_notice))
+    /// when it would pass over a newer snapshot that is damaged or of another workspace.
+    pub damaged_snapshot: Option<String>,
     /// Why the folder could not be read as a workspace, in words for a person; it names paths
     /// only relative to the folder.
     pub problem: Option<String>,
@@ -79,6 +83,7 @@ impl WorkspacePeek {
             id,
             name: None,
             read_only: false,
+            damaged_snapshot: None,
             problem: Some(problem),
         }
     }
@@ -108,14 +113,7 @@ pub fn peek_workspace(dir: &Path) -> Option<WorkspacePeek> {
     let mut problem = String::new();
     for _ in 0..ATTEMPTS {
         match read_document(&layout, id) {
-            Ok(Some((name, read_only))) => {
-                return Some(WorkspacePeek {
-                    id: Some(id),
-                    name,
-                    read_only,
-                    problem: None,
-                });
-            }
+            Ok(Some(seen)) => return Some(seen),
             Ok(None) => {
                 problem = String::from("the workspace was being compacted while it was read");
             }
@@ -176,16 +174,17 @@ fn not_yet_a_workspace(layout: &Layout) -> Option<WorkspacePeek> {
     None
 }
 
-/// The workspace's name and whether it is read-only, read from one consistent state of the
-/// folder; `None` when a compaction finished during the read.
+/// What the folder holds, read from one consistent state of it; `None` when a compaction
+/// finished during the read.
 fn read_document(
     layout: &Layout,
     workspace: WorkspaceId,
-) -> Result<Option<(Option<String>, bool)>, StoreError> {
+) -> Result<Option<WorkspacePeek>, StoreError> {
     refuse_links(&layout.doc_dir(), 0)?;
     let newest_before = layout.snapshots()?.last().copied();
     let mut skipped = Vec::new();
-    let (_, mut doc) = snapshot::load_newest(layout, workspace, &mut skipped)?;
+    let (base, mut doc) = snapshot::load_newest(layout, workspace, &mut skipped)?;
+    let damaged_snapshot = Fallback::of(&skipped, base).map(Fallback::message);
     #[cfg(test)]
     tests::after_snapshot_loaded();
     let baseline = doc.doc.oplog_vv();
@@ -193,10 +192,18 @@ fn read_document(
     if layout.snapshots()?.last().copied() != newest_before {
         return Ok(None);
     }
-    // The rule `Store::open` decides read-only with for a newer document.
-    let read_only = doc.schema_version()? > Registry::shipped().current();
+    // The rules `Store::open` decides read-only with for a passed-over snapshot and a newer
+    // document.
+    let read_only =
+        damaged_snapshot.is_some() || doc.schema_version()? > Registry::shipped().current();
     let name = read_workspace_row(&doc)?.map(|row| row.name);
-    Ok(Some((name, read_only)))
+    Ok(Some(WorkspacePeek {
+        id: Some(workspace),
+        name,
+        read_only,
+        damaged_snapshot,
+        problem: None,
+    }))
 }
 
 /// Refuses `path` when it is a link (a symbolic link, or a junction on Windows); a missing

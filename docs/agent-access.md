@@ -101,7 +101,10 @@ folder. Close the Claude Code sessions that use `keel-mcp` before you reinstall.
 | Agent name | `--agent` | `KEEL_AGENT` | `Claude` |
 
 `keel workspace list` prints the workspaces with their IDs. An option wins over the variable, and
-an empty variable counts as not set.
+an empty variable counts as not set. A workspace that is read from an older snapshot is marked
+read-only there with the reason (`damaged_snapshot` with `--json`); its name is the older state's
+and can be missing. While there is such a workspace, a name that no workspace has is refused with a
+message that says so and lists the IDs, not as no match: choose that workspace by its ID.
 
 The agent's name makes its identity: a person of kind `agent` called "<name> via CLI" for `keel`
 and "<name> via MCP" for `keel-mcp`. The two are different people. The same name in the same
@@ -196,6 +199,7 @@ key (`GRD-7`) or ID.
 | `move_task` | `task move <task> --parent <p>` (`--first`, `--after <sibling>`) |
 | `add_dependency`, `remove_dependency` (`task`, `depends_on`) | `task depend <task> --on <task>`, `task undepend <task> --on <task>` |
 | `delete_task`, `restore_task` | `task delete`, `task restore` |
+| none | `task attach <task> <file>`, `task attachments <task>`, `task attachment <task> <name> -o <file>`, `task detach <task> <name>` |
 
 `keel <command> --help` has every option. Reads print text for people; add `--json` for one JSON
 value on standard output. The [exports](#export) print their own format either way: `export json`
@@ -206,6 +210,8 @@ Creating, changing, moving, deleting and restoring workflows, custom field defin
 saved views, and batches of commands, have no tool and no subcommand of their own. They are
 reachable through `keel query` and `keel exec` (below). The server offers no tool that takes a raw
 command, raw document data or SQL.
+
+[Attachments](#attachments) have subcommands of `keel` and no tool.
 
 Behaviour of the server worth knowing:
 
@@ -249,8 +255,11 @@ Behaviour of the server worth knowing:
   where `null` clears the field.
 - A line that starts with `note:` after an answer's JSON tells what could make the answer
   incomplete: a repair that normalization made, damage in another process's log, a workspace that a
-  newer Keel made read-only, or that is read-only because an older Keel had it open when it was to
-  be upgraded (either refuses every change).
+  newer Keel made read-only, that is read-only because an older Keel had it open when it was to
+  be upgraded, or whose newest snapshot is damaged or of another workspace, so that it was opened
+  from an older one and
+  changes made after that one may be missing (each of these three refuses every change; restoring a
+  backup is the way back from the last).
 
 Example: a call of `create_task` and the answer's first fields.
 
@@ -278,6 +287,17 @@ no tool for it either.
 keel export json --project GRD -o garden.json
 keel export csv --project GRD -o garden.csv
 ```
+
+A `-o` inside the folder of the workspace being read is refused and the file there stays as it is,
+as a [backup](#backup)'s destination is: it could be one of the workspace's own files. The exit code
+is 1 and the kind `validation`. `keel` tells the folder by the volume and file numbers it has on disk
+and not by how the path is spelled, so this holds for `..`, a relative path, another case on Windows
+and a link or junction. It holds for a network share, or a drive mapped to one, only where the server
+reports the disk's own numbers, as Windows does for a share of a local drive. Not recognised are a
+share or mount that reports numbers of its own, as some network file servers do, and one that starts
+at a folder *inside* the workspace folder, such as its `attachments` folder, from which there is no
+way up to the workspace folder. When a folder above the destination is there and cannot be looked at,
+nothing is written.
 
 In Windows PowerShell, use `-o` and not `>`, which writes another encoding.
 
@@ -314,6 +334,7 @@ no value in any other column (except a required custom field).
 | `type` | `epic`, `task` or `subtask`; `task` when the cell is empty or there is no column. |
 | `parent` | The `key` cell of another row of the file, else the key of an existing task of the project. Empty: directly under the project. |
 | `status` | The name of a status of the project's workflow. Empty: the workflow's initial status. |
+| `priority` | `low`, `medium`, `high` or `urgent`, in any case. Empty: no priority. |
 | `assignees` | Names of people, separated by `;`. An email or ID works too. |
 | `start`, `due` | A date `YYYY-MM-DD`. No other format is read. |
 | a custom field enabled for the project, by its name | See below. |
@@ -325,8 +346,7 @@ point (`2.5`, not `2,5`); `date` as `YYYY-MM-DD`; `single_select` as the name of
 `multi_select` as names of options separated by `;`; `person` as the name of a person;
 `checkbox` as `true` or `false`, in any case. An empty cell is no value.
 
-There is no column for the priority, and the export writes none: priorities, dependencies and
-attachments do not come over.
+Dependencies and attachments do not come over: the export has no column for them.
 
 A file of another tool is read with `--map "<column>=<target>"`, repeated for several columns. A
 target is one of the names above (but not `created_at` or `updated_at`) or a field of the project
@@ -362,6 +382,7 @@ mapping.
 - A value that does not resolve: a status, person or option that the project does not have, that is
   deleted, or whose name two of them bear. When a live and a deleted one share a name, the live one
   is taken.
+- A `priority` that is none of `low`, `medium`, `high` and `urgent`.
 - A name that holds a `;`, also a deleted one's, in `assignees` or a `multi_select` cell: it
   cannot be told apart from two names. A cell with several values reports its first problem.
 - A parent that is neither a key of the file nor of a task of the project, a key two rows have and
@@ -373,10 +394,11 @@ mapping.
 - Two columns that are read as the same thing, and no column for the title.
 - A row with another number of cells than the header.
 
-A field can have the name of another column. A header that begins with the export's first eight
+A field can have the name of another column. A header that begins with the export's first nine
 columns and ends with its last three is read by position, as the export writes it, so the columns
-between are fields. In any other file such a name means the fixed column; use `field:` in `--map`
-for the field.
+between are fields. So is one that begins with those nine without `priority`, as exports were
+written before there was that column; its tasks get no priority. In any other file such a name
+means the fixed column; use `field:` in `--map` for the field.
 
 ### The file
 
@@ -398,7 +420,9 @@ meanwhile), nothing is imported and the error has the kind `conflict`: run the c
 
 With `--json`, `--dry-run` prints the plan (`project`, `delimiter`, `columns`, `ignored_columns`,
 `rows`, `problems`; the `fields` of a row list each custom value with its `field` ID, `name` and
-`value`). `columns` lists every column of the file in the order of the header, each with:
+`value`). A row's `priority` is `low`, `medium`, `high`, `urgent` or `null`, and in the text output
+the line of a row with a priority says `priority <level>`. `columns` lists every
+column of the file in the order of the header, each with:
 
 | Key | Value |
 |-----|-------|
@@ -407,10 +431,47 @@ With `--json`, `--dry-run` prints the plan (`project`, `delimiter`, `columns`, `
 | `target` | The column of the table above, or the name of the field; `null` when the column is not read. |
 | `field` | The ID of the field for `field`, which tells it from a column of the same name; else `null`. |
 
+Each entry of `problems` has its `row`, `column` (`null` for a problem of the row as a whole) and
+`reason`, which says what is wrong. Four problems also have a `fault`, and their line in the text
+output, and so in the `message` of a refused import, adds what it means for `--map`:
+
+| `fault` | What is wrong |
+|---------|---------------|
+| `no_title` | No column is read as the title. |
+| `title_ignored` | A column named `title` is left out and no other is read as the title. |
+| `ambiguous_field` | A `--map` target is the name of more than one field; `field:<ID>` says which. |
+| `ambiguous_column` | A `--map` column is the name of more than one column. |
+
 `ignored_columns` names the `unmapped` columns; those left out by `--map` are not among them. An
 import prints `changed`, `project`, `items` (each with its `row`, `id` and
 `key`), `ignored_columns` and `version`, and a refused import is an error of the kind `validation`
 that also holds `problems` and `ignored_columns`.
+
+## Attachments
+
+```bash
+keel task attach GRD-1 ./plan.pdf                  # at most 100 MiB
+keel task attachments GRD-1
+keel task attachment GRD-1 plan.pdf -o ./copy.pdf
+keel task detach GRD-1 plan.pdf
+```
+
+`attach` copies the file into the workspace folder and attaches the copy under the file's name, so
+the original can be moved or deleted afterwards. A task holds one content once: attaching the same
+bytes again, under any name, changes nothing. `attachments` lists name, size, media type (read from
+the extension) and SHA-256; `attachment` and `detach` take the name, ignoring case, or the SHA-256,
+which is needed when two attachments of a task have one name. `attachment` replaces a file that is
+at `-o`, and refuses a `-o` inside the workspace folder as an [export](#export) does. An attachment
+whose content the workspace does not hold (a workspace restored from a
+backup of the document only) is listed as `(content missing)` (`"stored": false` with `--json`),
+and writing it out fails with `not_found`; attaching the original file again puts the content back.
+
+`detach` takes the reference off the task. The content stays in the workspace and nothing removes
+it, so it is in every backup that holds the attachments (a backup of the document only holds none);
+history shows both changes. A deleted task takes no attachment.
+
+`keel exec` runs `add_attachment` and `remove_attachment` too, but only for content the workspace
+already holds, and it does not put a file there.
 
 ## Backup
 
@@ -467,6 +528,14 @@ The old folder is moved to `replaced/<workspace id>-<time>/` in the data folder,
 it. Keel never deletes it; remove it yourself once you no longer need it. If a program still has the
 workspace open, the restore is refused and nothing is moved. A restore does not merge: what was
 changed after the backup was made is only in the folder that was set aside.
+
+**When the newest snapshot of a workspace is damaged, or belongs to another workspace**, `keel`
+and `keel-mcp` read it from the older one, read-only, and say so in a note; the listings mark it
+with the same reason. The app shows such a workspace read-only too, unless
+the older snapshot holds no person (it is the one the creation of the workspace wrote): then the
+app does not open it, and its start fails with the reason. Restore a backup with
+`--set-aside-existing`, as above, or with "Restore from a backup…" in the app, which its start
+screen offers as well.
 
 **A backup of the document only**, such as the one Keel writes before a migration, restores without
 attachment files, and the command says so. Those of a folder that was set aside stay there, in its
@@ -553,8 +622,10 @@ core's (`validation`, `not_found`, `read_only`, `conflict`, `storage`, `recovere
 the server's list above describes: `recovered` carries `"changed": true` and the command was
 written, `outcome_unknown` says to read the workspace before running the command again; the text
 of each says so. An unknown or ambiguous name lists the candidates, with their IDs. A note that is
-not an error (a workspace of a newer Keel, or one an older Keel had open when it was to be
-upgraded, opened read-only; a repair the open made) comes first, as
+not an error (a workspace of a newer Keel, one an older Keel had open when it was to be
+upgraded, or one whose newest snapshot is damaged or of another workspace, opened read-only; a
+repair the open made)
+comes first, as
 `keel: note: …` or, with `--json`, a `{"kind": "note", …}` object per line; with `--json` the error,
 if there is one, is the last line and its kind is never `note`.
 
@@ -594,9 +665,11 @@ title) and, for each field it changed, the old and the new value:
 Everything an agent does is there under its name, and what you do in the app is under yours
 (`Me (human, app)`). The creation of the agent's person is an entry of its own, authored by the
 new person. Creating a task also adds an entry for its project, whose item counter changed.
-The app shows the same entries in its Activity page and in the history of an item. `--json`
-gives the entries as objects (`time`, `author`, `client`, `command`, `entity`, `changes`); the MCP
-server has `get_history` for an entity and `get_activity` for the workspace.
+The app shows the same entries in its Activity page and in the history of an item, but leaves out
+the project's item counter: the entry that holds nothing else, and that line in any other entry.
+`keel history`, `get_history` and `get_activity` keep it. `--json` gives the entries as objects
+(`time`, `author`, `client`, `command`, `entity`, `changes`); the MCP server has `get_history` for
+an entity and `get_activity` for the workspace.
 
 ## Soft deletes and restoring
 
@@ -616,6 +689,7 @@ lists and from names, and stay in the document and in history.
   keel --workspace <workspace ID> task depend <task ID> --on <predecessor ID>`. While one of the
   two tasks is deleted the core would refuse to add the dependency again, and the answer names no
   restore. A dependency is hidden, not removed, while one of its tasks is deleted.
+- `keel task detach` takes an [attachment](#attachments) off a task and keeps its content.
 - Deleted projects and tasks are listed with `--deleted` (`include_deleted` in the tools) and are
   marked as deleted. The app shows them in its trash.
 - A restore brings back what the delete took, as it was, including what was below it. Deleting an
@@ -645,6 +719,21 @@ time and share nothing but its files. The running app takes in what another proc
 a moment (it looks every 100 ms), and the server looks before every call. Two things to know:
 
 - While the app and a server both have the workspace open, none of them compacts the update log,
-  so it grows until one of them is alone. Nothing is lost.
+  so it grows until one of them is alone. Nothing is lost. A program that is read-only because of
+  the workspace's version (held back by an older Keel, or a workspace a newer Keel wrote) does not
+  count: it lets go of the workspace lock between calls, so it keeps neither a compaction nor a
+  later migration waiting.
 - Ctrl+Z in the app puts back the value that was there before your own change, also when an agent
   changed the same thing since.
+
+Opening a workspace can fail because of another program:
+
+- **The workspace needs a migration and another process holds on to it.** The first open by a newer
+  Keel migrates the document, which needs the workspace to itself. An older Keel that is writing it
+  is recognised, and the open is then read-only. While another process keeps the workspace open
+  without being recognised like that (an older Keel that is still opening it, or a Keel that opened
+  it from an older snapshot, for example), the open fails, changes nothing and says that `another
+  process has the workspace open, so it cannot be migrated`. Close that process, or wait for it to
+  end, and open the workspace again: run the command again, or restart the server or the app.
+- **Another process has the workspace to itself,** to compact, migrate or restore it. An open waits
+  up to 2 s for it and then fails, saying so. Wait for it to finish and try again.

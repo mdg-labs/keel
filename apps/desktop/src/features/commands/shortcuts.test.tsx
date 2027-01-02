@@ -109,6 +109,17 @@ describe("where a key is text", () => {
     element.parentElement?.remove();
   });
 
+  it("is a select only while its list is open", () => {
+    const element = made(
+      "<button role='combobox' data-select-trigger aria-expanded='false'><span>To do</span></button>",
+    );
+    expect(takesText(element)).toBe(false);
+    expect(takesText(element.firstElementChild)).toBe(false);
+    element.setAttribute("aria-expanded", "true");
+    expect(takesText(element)).toBe(true);
+    element.parentElement?.remove();
+  });
+
   it("has no target to be text in when the key has none", () => {
     expect(takesText(null)).toBe(false);
   });

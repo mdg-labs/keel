@@ -205,6 +205,16 @@ describe("the items section of the trash", () => {
     expect(page.getByRole("alert").elements()).toEqual([]);
   });
 
+  it("does not say that an item was not restored when that cannot be told", async () => {
+    const shell = seed();
+    shell.state.writeFails.set("core_execute:restore_item", "unknown");
+    await renderApp("/trash");
+    await restoreButton("Stale task").click();
+    await expect
+      .poll(() => page.getByRole("alert").query()?.textContent)
+      .toContain("It is not known whether KEEL-3 was restored: storage: ");
+  });
+
   it("shows the refusal of a restore under a deleted ancestor", async () => {
     const shell = seed();
     shell.state.failNext.set(

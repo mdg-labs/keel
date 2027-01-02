@@ -22,7 +22,7 @@ mod persist {
     };
     use keel_store::{
         CURRENT_SCHEMA_VERSION, CreateStage, LogPosition, LogStats, OpenReport, PeerIdSource,
-        PeerPolicy, SkipKind, Source, Store, StoreError, Version, WorkspaceDoc,
+        PeerPolicy, SkipKind, Source, Store, StoreError, Version, WorkspaceDoc, peek_workspace,
     };
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
@@ -1454,29 +1454,101 @@ mod persist {
     }
 
     #[test]
-    fn compaction_keeps_a_newer_snapshot_it_did_not_load() {
+    fn a_newer_snapshot_of_another_workspace_fails_the_compaction_and_changes_nothing() {
         let tmp = TempDir::new();
         let dir = create(&tmp);
         let (mut store, _) = open(&dir, 1);
         add(&mut store, 0);
-        drop(store);
-        // A newer snapshot of another workspace, which this open cannot use.
+        // A snapshot of another workspace that turns up after this store loaded. It may lie
+        // where a snapshot of this workspace was, so a newer one written over it would bury that.
         let foreign = tmp.path("foreign");
         create_in(&foreign, 2);
         let newer = dir.join("doc").join("snapshot-2.bin");
         fs::copy(foreign.join("doc").join("snapshot-1.bin"), &newer).unwrap();
         let foreign_bytes = fs::read(&newer).unwrap();
+        let before = folder_bytes(&dir);
+
+        let compactions = [store.compact(), store.compact()];
+
+        assert_eq!(fs::read(&newer).ok(), Some(foreign_bytes));
+        assert_eq!(
+            folder_bytes(&dir),
+            before,
+            "no snapshot written, nothing removed"
+        );
+        for refused in compactions {
+            assert!(
+                matches!(&refused, Err(StoreError::Io { path, message })
+                    if path.ends_with("snapshot-2.bin") && message.contains("another workspace")),
+                "{refused:?}"
+            );
+        }
+        add(&mut store, 1);
+        drop(store);
+        let (store, report) = open(&dir, 1);
+        assert!(report.read_only);
+        assert!(has(&store, 0) && has(&store, 1));
+        let notice = store.damaged_snapshot_notice().expect("a notice");
+        assert!(
+            notice.contains("doc/snapshot-2.bin belongs to another workspace"),
+            "{notice}"
+        );
+    }
+
+    #[test]
+    fn an_open_past_a_newer_snapshot_of_another_workspace_is_read_only() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (mut store, _) = open(&dir, 1);
+        add(&mut store, 0);
+        drop(store);
+        let foreign = tmp.path("foreign");
+        create_in(&foreign, 2);
+        let newer = dir.join("doc").join("snapshot-2.bin");
+        fs::copy(foreign.join("doc").join("snapshot-1.bin"), &newer).unwrap();
+        let before = folder_bytes(&dir);
 
         let (mut store, report) = open(&dir, 1);
+
         assert_eq!(report.snapshot, 1);
-        let done = store.compact().unwrap();
-        assert_eq!(done.snapshot, 3);
-        drop(store);
-        assert_eq!(fs::read(&newer).unwrap(), foreign_bytes);
-        assert!(!dir.join("doc").join("snapshot-1.bin").exists());
-        let (store, report) = open(&dir, 1);
-        assert_eq!(report.snapshot, 3);
+        assert!(report.read_only && store.is_read_only());
         assert!(has(&store, 0));
+        let notice = store.damaged_snapshot_notice().expect("a notice");
+        assert!(
+            notice.contains("doc/snapshot-2.bin belongs to another workspace")
+                && notice.contains("opened from the older doc/snapshot-1.bin"),
+            "{notice}"
+        );
+        let refused = store.compact();
+        assert!(
+            matches!(&refused, Err(StoreError::DamagedSnapshot { message, .. }) if *message == notice),
+            "{refused:?}"
+        );
+        drop(store);
+        assert_eq!(folder_bytes(&dir), before);
+        let listed = peek_workspace(&dir).unwrap();
+        assert!(listed.read_only);
+        assert_eq!(listed.damaged_snapshot, Some(notice));
+    }
+
+    #[test]
+    fn a_damaged_snapshot_is_told_before_one_of_another_workspace_above_it() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let foreign = tmp.path("foreign");
+        create_in(&foreign, 2);
+        fs::write(dir.join("doc").join("snapshot-2.bin"), b"junk").unwrap();
+        fs::copy(
+            foreign.join("doc").join("snapshot-1.bin"),
+            dir.join("doc").join("snapshot-3.bin"),
+        )
+        .unwrap();
+
+        let (store, _) = open(&dir, 1);
+
+        let notice = store.damaged_snapshot_notice().expect("a notice");
+        assert!(notice.contains("doc/snapshot-2.bin is damaged"), "{notice}");
+        assert_eq!(peek_workspace(&dir).unwrap().damaged_snapshot, Some(notice));
     }
 
     #[test]
@@ -1506,6 +1578,77 @@ mod persist {
     }
 
     #[test]
+    fn a_damaged_newest_snapshot_opens_the_store_read_only_and_keeps_every_file() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (mut store, _) = open(&dir, 1);
+        add(&mut store, 0);
+        store.compact().unwrap();
+        drop(store);
+        let older = dir.join("doc").join("snapshot-2.bin");
+        let older_bytes = fs::read(&older).unwrap();
+        let (mut store, _) = open(&dir, 1);
+        add(&mut store, 1);
+        store.compact().unwrap();
+        drop(store);
+        // Person 1 is in the newest snapshot only.
+        fs::write(&older, older_bytes).unwrap();
+        fs::write(dir.join("doc").join("snapshot-3.bin"), b"junk").unwrap();
+        let before = folder_state(&dir);
+
+        let (mut store, report) = open(&dir, 1);
+
+        assert!(report.read_only && store.is_read_only());
+        assert_eq!(report.snapshot, 2);
+        assert!(has(&store, 0) && !has(&store, 1));
+        let notice = store.damaged_snapshot_notice().expect("a notice");
+        assert!(
+            notice.contains("doc/snapshot-3.bin") && notice.contains("doc/snapshot-2.bin"),
+            "{notice}"
+        );
+        let refused = store.command(&meta(2), |_| panic!("a read-only store runs no command"));
+        for refused in [refused.map(drop), store.compact().map(drop)] {
+            assert!(
+                matches!(&refused, Err(StoreError::DamagedSnapshot { message, .. })
+                    if *message == notice),
+                "{refused:?}"
+            );
+        }
+        drop(store);
+        assert_eq!(folder_state(&dir), before);
+    }
+
+    #[test]
+    fn a_compaction_keeps_the_snapshot_it_loaded_that_was_damaged_afterwards() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (mut store, _) = open(&dir, 1);
+        add(&mut store, 0);
+        store.compact().unwrap();
+        drop(store);
+        let loaded = dir.join("doc").join("snapshot-2.bin");
+        // This store holds what the snapshot holds before the file is damaged.
+        let (mut store, _) = open(&dir, 1);
+        fs::write(&loaded, b"junk").unwrap();
+        add(&mut store, 1);
+
+        let done = store.compact().unwrap();
+
+        assert_eq!((done.snapshot, done.snapshots_removed), (3, 0));
+        drop(store);
+        assert_eq!(fs::read(&loaded).unwrap(), b"junk");
+        let (mut store, report) = open(&dir, 1);
+        assert_eq!(report.snapshot, 3);
+        assert!(!store.is_read_only());
+        assert!(has(&store, 0) && has(&store, 1));
+        // Nor does a later compaction, to which the damaged file is just an old snapshot.
+        add(&mut store, 2);
+        let done = store.compact().unwrap();
+        assert_eq!((done.snapshot, done.snapshots_removed), (4, 1));
+        assert_eq!(fs::read(&loaded).unwrap(), b"junk");
+    }
+
+    #[test]
     fn compaction_takes_in_a_newer_snapshot_written_since_the_load() {
         let tmp = TempDir::new();
         let dir = create(&tmp);
@@ -1523,20 +1666,57 @@ mod persist {
         let newer = dir.join("doc").join("snapshot-2.bin");
         fs::copy(other.join("doc").join("snapshot-2.bin"), &newer).unwrap();
 
-        // Another workspace's snapshot is never merged and never deleted.
+        // Another workspace's snapshot above it is never merged: the compaction writes and
+        // removes nothing while it is there, also not what it would have merged.
         let foreign = tmp.path("foreign");
         create_in(&foreign, 2);
         let wrong = dir.join("doc").join("snapshot-8.bin");
         fs::copy(foreign.join("doc").join("snapshot-1.bin"), &wrong).unwrap();
+        let before = folder_bytes(&dir);
+        let refused = store.compact();
+        assert!(matches!(refused, Err(StoreError::Io { .. })), "{refused:?}");
+        assert_eq!(folder_bytes(&dir), before);
+        assert!(!has(&store, 1), "nothing was taken in");
 
+        fs::remove_file(&wrong).unwrap();
         store.compact().unwrap();
         drop(store);
-        assert!(wrong.exists());
         let (store, report) = open(&dir, 1);
-        assert_eq!(report.snapshot, 9);
+        assert_eq!(report.snapshot, 3);
         assert!(has(&store, 0) && has(&store, 1), "a change was lost");
         assert_eq!(store.doc().workspace_id().unwrap(), id(1));
         assert!(!newer.exists(), "the snapshot that was merged is redundant");
+    }
+
+    #[test]
+    fn a_compaction_keeps_the_snapshot_it_loaded_that_another_workspaces_file_replaced() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (mut store, _) = open(&dir, 1);
+        add(&mut store, 0);
+        store.compact().unwrap();
+        drop(store);
+        let loaded = dir.join("doc").join("snapshot-2.bin");
+        // This store holds what the snapshot holds before the file is replaced.
+        let (mut store, _) = open(&dir, 1);
+        let foreign = tmp.path("foreign");
+        create_in(&foreign, 2);
+        fs::copy(foreign.join("doc").join("snapshot-1.bin"), &loaded).unwrap();
+        let foreign_bytes = fs::read(&loaded).unwrap();
+        add(&mut store, 1);
+
+        let done = store.compact().unwrap();
+
+        assert_eq!((done.snapshot, done.snapshots_removed), (3, 0));
+        // Nor does a later compaction, to which the file is just an old snapshot.
+        add(&mut store, 2);
+        let done = store.compact().unwrap();
+        assert_eq!((done.snapshot, done.snapshots_removed), (4, 1));
+        assert_eq!(fs::read(&loaded).unwrap(), foreign_bytes);
+        drop(store);
+        let (store, report) = open(&dir, 1);
+        assert_eq!(report.snapshot, 4);
+        assert!((0..3).all(|n| has(&store, n)));
     }
 
     #[test]

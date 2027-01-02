@@ -17,6 +17,7 @@ import { Form } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import type { NewStatus } from "@/lib/bindings.gen";
+import { isOutcomeUnknown } from "@/lib/core";
 import { cn } from "@/lib/utils";
 import { useCoreCommand } from "@/lib/use-core";
 import { CategorySelect, ColorSelect } from "./status-controls";
@@ -78,6 +79,11 @@ function CreateWorkflowForm({
       });
       onClose();
     } catch (failure) {
+      // The workflow may be there, so the form does not offer it again (`execute` says why).
+      if (isOutcomeUnknown(failure)) {
+        onClose();
+        return;
+      }
       setError(refusalOf(failure));
     } finally {
       setPending(false);

@@ -1,5 +1,4 @@
-// The panel, the combobox and the toasts are placed by the stylesheet; the panel's two columns
-// need a window of 1280 px, which the browser tests run in.
+// The panel, the combobox and the toasts are placed by the stylesheet.
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -36,6 +35,13 @@ const keys = (side: "depends_on" | "blocks") =>
   );
 const addAction = () => page.getByRole("button", { name: "Add dependency", exact: true });
 const picker = () => page.getByRole("combobox", { name: /Item this one/ });
+
+/** Waits for the dependencies to have been read and none to be drawn: the header and its add action alone. */
+async function noDependencies() {
+  await expect.element(addAction()).toBeEnabled();
+  await expect.poll(() => section().textContent).toBe("Dependencies");
+  expect(section().querySelector("[data-slot=panel-section]")!.children).toHaveLength(1);
+}
 
 /** Opens the panel of an item over the list of its project, and waits for its dependencies. */
 async function open(itemId: string) {
@@ -81,8 +87,7 @@ describe("the groups", () => {
     seed();
     await open("t3");
     await expect.poll(() => keys("depends_on")).toEqual(["KEEL-1"]);
-    expect(keys("blocks")).toEqual([]);
-    expect(group("blocks")?.textContent).toContain("None");
+    expect(group("blocks")).toBeNull();
   });
 
   it("starts with a 28 px header: the name in weight 600 and a 28 px add action", async () => {
@@ -188,7 +193,7 @@ describe("the groups", () => {
   it("draws a dependency the core reports as changed by someone else", async () => {
     const shell = seed();
     await open("t4");
-    await expect.element(page.getByText("No dependencies", { exact: true })).toBeInTheDocument();
+    await noDependencies();
     shell.state.dependencies.push(dependency("d9", "t5", "t4"));
     await shell.emitChange([{ type: "dependency", id: "d9" }]);
     await expect.poll(() => keys("depends_on")).toEqual(["KEEL-5"]);
@@ -196,12 +201,10 @@ describe("the groups", () => {
 });
 
 describe("the states", () => {
-  it("says there are no dependencies", async () => {
+  it("is its header and the add action alone for an item without dependencies", async () => {
     seed();
     await open("t4");
-    await expect.element(page.getByText("No dependencies", { exact: true })).toBeInTheDocument();
-    expect(section().querySelector("[data-slot=dependency-group]")).toBeNull();
-    await expect.element(addAction()).toBeEnabled();
+    await noDependencies();
   });
 
   it("shows a skeleton in the shape of the rows while they are read", async () => {
@@ -225,7 +228,6 @@ describe("the states", () => {
     await renderApp("/projects/p1/list?item=t1");
     await expect.element(page.getByText("The dependencies could not be loaded", { exact: false })).toBeInTheDocument();
     await expect.element(page.getByText("The document is busy.", { exact: true })).toBeInTheDocument();
-    expect(section().textContent).not.toContain("No dependencies");
     await page.getByRole("button", { name: "Try again" }).click();
     await rowsDrawn().toBe(2);
   });
@@ -315,6 +317,20 @@ describe("adding a dependency", () => {
     await expect.element(page.getByText(message, { exact: false })).toBeInTheDocument();
     expect(shell.state.dependencies).toEqual(before);
     expect(section().querySelectorAll("[data-slot=dependency]").length).toBe(shown);
+  });
+
+  it("does not say that a dependency was not added when that cannot be told", async () => {
+    const shell = seed();
+    await open("t1");
+    await rowsDrawn().toBe(2);
+    shell.state.writeFails.set("core_execute:add_dependency", "unknown");
+    await addAction().click();
+    await userEvent.keyboard("{ArrowDown}");
+    await page.getByRole("option", { name: /KEEL-5/ }).click();
+    await expect
+      .element(page.getByText("It is not known whether the change was made", { exact: true }))
+      .toBeInTheDocument();
+    expect(page.getByText("Could not add the dependency", { exact: true }).elements()).toHaveLength(0);
   });
 
   it.each([
@@ -537,7 +553,7 @@ describe("the keyboard", () => {
     await rowsDrawn().toBe(1);
     openOf(/^Depends on KEEL-1/).element().focus();
     await userEvent.keyboard("{Delete}");
-    await expect.element(page.getByText("No dependencies", { exact: true })).toBeInTheDocument();
+    await noDependencies();
     await expect.element(addAction()).toHaveFocus();
   });
 

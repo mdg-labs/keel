@@ -15,26 +15,26 @@ impl WorkspaceRead for WorkspaceDoc {
     }
 
     fn people(&self) -> Result<Vec<Person>, ReadError> {
-        Ok(self.read_people()?)
+        Ok(self.read_people())
     }
 
     fn peers(&self) -> Result<Vec<PeerInfo>, ReadError> {
-        Ok(self.read_peers()?)
+        Ok(self.read_peers())
     }
 
     fn workflows(&self) -> Result<Vec<Workflow>, ReadError> {
-        Ok(self.read_workflows()?)
+        Ok(self.read_workflows())
     }
 
     fn fields(&self) -> Result<Vec<FieldDef>, ReadError> {
-        Ok(self.read_fields()?)
+        Ok(self.read_fields())
     }
 
     fn nodes(&self) -> Result<Vec<NodeEntry>, ReadError> {
         let mut entries = Vec::new();
         // Pre-order, with an explicit stack: (node, parent, position among siblings).
-        let roots = self.tree.children(TreeParentId::Root).unwrap_or_default();
-        let mut stack: Vec<(loro::TreeID, Option<NodeId>, usize)> = roots
+        let mut stack: Vec<(loro::TreeID, Option<NodeId>, usize)> = self
+            .visible_children(TreeParentId::Root)
             .into_iter()
             .enumerate()
             .map(|(position, node)| (node, None, position))
@@ -48,12 +48,8 @@ impl WorkspaceRead for WorkspaceDoc {
                 parent,
                 position,
             });
-            let children = self
-                .tree
-                .children(TreeParentId::Node(tree_id))
-                .unwrap_or_default();
             stack.extend(
-                children
+                self.visible_children(TreeParentId::Node(tree_id))
                     .into_iter()
                     .enumerate()
                     .map(|(position, child)| (child, Some(id), position))
@@ -64,7 +60,7 @@ impl WorkspaceRead for WorkspaceDoc {
     }
 
     fn description(&self, node: NodeId) -> Result<Option<String>, ReadError> {
-        if !self.by_id.contains_key(&node) {
+        if self.lookup(node).is_none() {
             return Ok(None);
         }
         Ok(Some(self.description_text(node)?))

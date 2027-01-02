@@ -51,6 +51,8 @@ function WorkspaceRow({
   onChoose: () => void;
 }) {
   const unusable = workspace.id == null || workspace.problem != null;
+  // Why it cannot be read, or why it is read from an older snapshot and cannot be written.
+  const why = workspace.problem ?? workspace.damaged_snapshot;
   return (
     <li>
       <Button
@@ -70,8 +72,8 @@ function WorkspaceRow({
               </Badge>
             ) : null}
           </span>
-          {workspace.problem != null ? (
-            <span className="font-normal text-muted-foreground text-xs">{workspace.problem}</span>
+          {why != null ? (
+            <span className="font-normal text-muted-foreground text-xs">{why}</span>
           ) : null}
         </span>
       </Button>
@@ -83,7 +85,8 @@ function WorkspaceRow({
  * What the window offers next to "Try again" when the workspace it tried to open at start could
  * not be opened: the workspaces of the data folder and "New workspace…", so that a damaged
  * workspace does not lock the user out of the others. A workspace that cannot be read is listed
- * and cannot be chosen; one that is read-only is badged. Choosing one opens it and the app shows
+ * and cannot be chosen; one that is read-only is badged, and one that is read from an older
+ * snapshot says why. Choosing one opens it and the app shows
  * it; when that fails the list stays with the error. "New workspace…" is offered once the list
  * has loaded, and its workspace is opened as soon as it is created. A failed list is an error with
  * its own retry, never an empty list. "Restore from a backup…" does not wait for the list and is

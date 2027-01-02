@@ -9,8 +9,9 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::{
-    Out, TempDir, config, config_for, copy_dir, create, create_item, dir, finish, folder, human,
-    item, keel, other, person, project, run, run_keel, status,
+    Out, TempDir, add_foreign_snapshot, config, config_for, copy_dir, create, create_item,
+    damage_first_compaction, damage_newest_snapshot, dir, finish, folder, human, item, keel, other,
+    person, project, run, run_keel, status,
 };
 use keel_core::{
     Command as CoreCommand, Core, FieldType, Filter, ItemQuery, NodeId, NodeKind, PersonId, Place,
@@ -910,6 +911,143 @@ fn a_workspace_written_by_a_newer_keel_is_read_with_a_note() {
 
     let listed = ok(&data, &["--json", "workspace", "list"]).json();
     assert_eq!(listed[0]["read_only"], true);
+}
+
+#[test]
+fn a_damaged_newest_snapshot_is_told_in_a_note_and_nothing_is_written() {
+    let data = TempDir::new();
+    drop(home(&data));
+    let (damaged, older) = damage_newest_snapshot(&folder(&data, "Home"));
+    let told = |message: &str| {
+        message.contains(&format!("doc/{damaged} is damaged"))
+            && message.contains(&format!("the older doc/{older}"))
+            && message.contains("changes made after that older snapshot may be missing")
+    };
+
+    let text = ok(&data, &["project", "list"]);
+    assert!(
+        text.stdout.contains("Older") && !text.stdout.contains("Newer"),
+        "{text:?}"
+    );
+    assert!(
+        text.stderr.starts_with("keel: note: ") && told(&text.stderr),
+        "{text:?}"
+    );
+
+    let json = ok(&data, &["--json", "project", "list"]);
+    let note = json.error();
+    assert_eq!(note["kind"], "note");
+    assert!(told(note["message"].as_str().unwrap()), "{json:?}");
+
+    let write = run_keel(
+        &data,
+        &["--json", "project", "create", "Orchard", "--key", "ORC"],
+    );
+    assert_eq!(write.code, 1, "{write:?}");
+    let lines: Vec<serde_json::Value> = write
+        .stderr
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{write:?}");
+    assert_eq!(lines[0]["kind"], "note", "{write:?}");
+    assert_eq!(lines[1]["kind"], "read_only", "{write:?}");
+    assert!(told(lines[1]["message"].as_str().unwrap()), "{write:?}");
+}
+
+#[test]
+fn the_listing_marks_a_workspace_whose_name_is_only_in_a_damaged_snapshot() {
+    let data = TempDir::new();
+    drop(create(&data, "My workspace", 1));
+    damage_first_compaction(&folder(&data, "My workspace"));
+    let reason = "the newest snapshot doc/snapshot-2.bin is damaged";
+
+    let listed = ok(&data, &["--json", "workspace", "list"]).json();
+    assert_eq!(listed[0]["name"], serde_json::Value::Null);
+    assert_eq!(listed[0]["problem"], serde_json::Value::Null);
+    assert_eq!(listed[0]["read_only"], true, "{listed}");
+    let told = listed[0]["damaged_snapshot"].as_str().unwrap();
+    assert!(
+        told.contains(reason) && told.contains("the older doc/snapshot-1.bin"),
+        "{told}"
+    );
+    let text = ok(&data, &["workspace", "list"]);
+    assert!(
+        text.stdout.contains(&format!("read-only: {reason}"))
+            && !text.stdout.contains("newer Keel"),
+        "{text:?}"
+    );
+}
+
+#[test]
+fn a_name_that_is_only_in_a_damaged_snapshot_fails_with_the_reason() {
+    let data = TempDir::new();
+    drop(create(&data, "My workspace", 1));
+    damage_first_compaction(&folder(&data, "My workspace"));
+    // A second workspace, so that the name is what has to choose.
+    drop(create(&data, "Work", 2));
+    let reason = "the newest snapshot doc/snapshot-2.bin is damaged";
+
+    let chosen = run_keel(&data, &["--workspace", "My workspace", "project", "list"]);
+    assert_eq!(chosen.code, 1, "{chosen:?}");
+    assert!(
+        chosen.stderr.contains(reason) && !chosen.stderr.contains("no workspace matches"),
+        "{chosen:?}"
+    );
+    // A healthy workspace is chosen by its name as ever, and the damaged one by its ID,
+    // read-only and with the reason.
+    let healthy = ok(&data, &["--workspace", "Work", "project", "list"]);
+    assert!(healthy.stderr.is_empty(), "{healthy:?}");
+    let listed = ok(&data, &["--json", "workspace", "list"]).json();
+    let id = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|workspace| workspace["name"].is_null())
+        .and_then(|workspace| workspace["id"].as_str())
+        .unwrap();
+    let by_id = ok(&data, &["--workspace", id, "project", "list"]);
+    assert!(by_id.stderr.contains(reason), "{by_id:?}");
+}
+
+#[test]
+fn a_name_the_older_snapshot_holds_still_chooses_the_workspace() {
+    let data = TempDir::new();
+    drop(home(&data));
+    let (damaged, _) = damage_newest_snapshot(&folder(&data, "Home"));
+
+    let listed = ok(&data, &["--json", "workspace", "list"]).json();
+    assert_eq!(listed[0]["name"], "Home");
+    assert_eq!(listed[0]["read_only"], true, "{listed}");
+    let read = ok(&data, &["--workspace", "Home", "project", "list"]);
+    assert!(
+        read.stderr.contains(&format!("doc/{damaged} is damaged")),
+        "{read:?}"
+    );
+}
+
+#[test]
+fn a_newest_snapshot_of_another_workspace_is_listed_and_opens_read_only() {
+    let data = TempDir::new();
+    drop(home(&data));
+    add_foreign_snapshot(&data, &folder(&data, "Home"));
+    let reason = "the newest snapshot doc/snapshot-9.bin belongs to another workspace";
+
+    let listed = ok(&data, &["--json", "workspace", "list"]).json();
+    assert_eq!(listed[0]["name"], "Home");
+    assert_eq!(listed[0]["read_only"], true, "{listed}");
+    assert!(
+        listed[0]["damaged_snapshot"]
+            .as_str()
+            .unwrap()
+            .contains(reason),
+        "{listed}"
+    );
+    let read = ok(&data, &["--workspace", "Home", "project", "list"]);
+    assert!(read.stderr.contains(reason), "{read:?}");
+    let write = run_keel(&data, &["project", "create", "Orchard", "--key", "ORC"]);
+    assert_eq!(write.code, 1, "{write:?}");
+    assert!(write.stderr.contains(reason), "{write:?}");
 }
 
 #[test]

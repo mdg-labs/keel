@@ -133,6 +133,14 @@ use crate::event::ChangedEntity;
 /// The document as the index reads it.
 pub(crate) struct DocSource<'a>(pub &'a WorkspaceDoc);
 
+/// A row that cannot be read is absent from every read, and so from the index.
+fn row<T>(read: Result<Option<T>, StoreError>) -> Result<Option<T>, ReadError> {
+    match read {
+        Err(StoreError::Malformed { .. }) => Ok(None),
+        read => read.map_err(|err| unreadable(&err)),
+    }
+}
+
 fn unreadable(err: &StoreError) -> ReadError {
     ReadError::new(err.to_string())
 }
@@ -173,15 +181,15 @@ impl WorkspaceRead for DocSource<'_> {
 
 impl IndexSource for DocSource<'_> {
     fn person(&self, id: PersonId) -> Result<Option<Person>, ReadError> {
-        self.0.get_person(id).map_err(|err| unreadable(&err))
+        row(self.0.get_person(id))
     }
 
     fn workflow(&self, id: WorkflowId) -> Result<Option<Workflow>, ReadError> {
-        self.0.get_workflow(id).map_err(|err| unreadable(&err))
+        row(self.0.get_workflow(id))
     }
 
     fn field(&self, id: FieldId) -> Result<Option<FieldDef>, ReadError> {
-        self.0.get_field(id).map_err(|err| unreadable(&err))
+        row(self.0.get_field(id))
     }
 
     fn node(&self, id: NodeId) -> Result<Option<(Node, Option<NodeId>)>, ReadError> {

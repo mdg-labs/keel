@@ -2,12 +2,11 @@ import type { ReactNode } from "react";
 import type { ItemDetail_Serialize, NodeId } from "@/lib/bindings.gen";
 import type { PathActions } from "../header";
 import { ChildrenSection } from "./children";
-import { ParentControl } from "./parent-control";
 
 /** How the hierarchy opens what it links to: the project's page, or an item in the panel. */
 export type HierarchyActions = PathActions;
 
-/** Where an item is in the tree: its parent and its children. */
+/** What is below an item in the tree; what is above it is the path in the panel's header bar. */
 export function ItemHierarchy({
   detail,
   onOpenItem,
@@ -15,12 +14,7 @@ export function ItemHierarchy({
   detail: ItemDetail_Serialize;
   onOpenItem: (id: NodeId) => void;
 }) {
-  return (
-    <div className="flex flex-col gap-4">
-      <ParentControl detail={detail} />
-      <ChildrenSection detail={detail} onOpenItem={onOpenItem} />
-    </div>
-  );
+  return <ChildrenSection detail={detail} onOpenItem={onOpenItem} />;
 }
 
 /**

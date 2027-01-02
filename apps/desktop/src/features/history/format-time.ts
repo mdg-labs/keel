@@ -1,6 +1,14 @@
 export type TimeFormatOptions = { locale?: string; timeZone?: string };
 
 /**
+ * Whether JavaScript can represent the time: a stored timestamp is any 64-bit integer, and a date
+ * outside the range of `Date` throws when it is formatted.
+ */
+export function isRepresentableTime(ts: number): boolean {
+  return Number.isFinite(new Date(ts).getTime());
+}
+
+/**
  * A timestamp (UTC milliseconds, Q11) as date and time in the viewer's time zone. History entries
  * and the activity feed show their time through this one function.
  */

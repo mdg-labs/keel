@@ -22,7 +22,9 @@
 //!
 //! A snapshot newer than the one the document is based on that cannot be read or is damaged
 //! fails the backup, as it fails a compaction: it may hold changes whose segments are gone, also
-//! when the open passed it over for an older one.
+//! when the open passed it over for an older one. The exception is a store that
+//! [`Store::open_again`] kept: its document may be the only complete copy, so it is saved and
+//! such a file is left out.
 //!
 //! The archive is written to `<destination>.<process id>.tmp`, flushed and moved to the
 //! destination, so a file of the destination's name is a whole backup or what was there before.
@@ -55,6 +57,8 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+#[cfg(windows)]
+use std::fs::OpenOptions;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -67,7 +71,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use super::create::{missing_directories, sync_parents};
 use super::layout::{Layout, flush_file, io_err, read_workspace_bytes, sync_dir};
-use super::{LogPosition, SkipKind, Skipped, Store, load_logs, snapshot};
+use super::{LogPosition, SkipKind, Skipped, Store, load_logs, peer_lock, snapshot};
 use crate::doc::{Version, WorkspaceDoc};
 use crate::entities::read_workspace_row;
 use crate::error::StoreError;
@@ -169,6 +173,42 @@ struct Copied {
 }
 
 impl Store {
+    /// Whether the file `dest` is in the workspace folder `workspace`: the one rule for where
+    /// Keel does not write a file it is given a path for, a backup or an export.
+    ///
+    /// The folder `dest` is in, or as much of it as exists, and every folder on the way up from
+    /// it are compared with the workspace folder by what they are on disk (the volume and the
+    /// file's number on it), not by how they are spelled. So `..`, a relative path, another case
+    /// on Windows and a link or junction on the way make no difference, and neither does a network
+    /// share or mapped drive whose server reports the disk's own numbers, as Windows does for a
+    /// share of a local drive. A `dest` that is itself a link into the folder counts as in it.
+    /// Not recognised are a share or mount that reports numbers of its own, and one that starts at
+    /// a folder below the workspace folder and so has no way up to it.
+    ///
+    /// # Errors
+    ///
+    /// When the workspace folder, `dest` or a folder above it cannot be looked at: what cannot
+    /// be told is not to be taken as outside.
+    pub fn lies_in_workspace(workspace: &Path, dest: &Path) -> io::Result<bool> {
+        let workspace = Identity::of(workspace)?;
+        if workspace.holds(&existing_folder(dest)?)? {
+            return Ok(true);
+        }
+        let linked = match fs::symlink_metadata(dest) {
+            Ok(metadata) => metadata.file_type().is_symlink(),
+            Err(err) if nothing_there(&err) => false,
+            Err(err) => return Err(err),
+        };
+        if !linked {
+            return Ok(false);
+        }
+        match fs::canonicalize(dest) {
+            Ok(target) => workspace.holds(&target),
+            Err(err) if nothing_there(&err) => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
     /// Writes a backup of the workspace to the file `dest`, as the module docs describe, with
     /// `at` as its creation time.
     ///
@@ -178,9 +218,10 @@ impl Store {
     /// it, [`StoreError::BackupInsideWorkspace`] for a destination in the workspace folder,
     /// [`StoreError::Unusable`], [`StoreError::Io`] when a file of the workspace cannot be read
     /// or is not a plain file, when a snapshot newer than the one the document is based on is
-    /// damaged, or when the backup cannot be written. Nothing is at `dest` then that was not
-    /// there before, except when the flush after the move fails: the error is returned and the
-    /// whole backup is at `dest`.
+    /// damaged, or when the backup cannot be written. [`StoreError::WorkspaceLocked`] for a store
+    /// that stands aside (see the `persist` module docs), while another process has the workspace
+    /// to itself past the wait. Nothing is at `dest` then that was not there before, except when
+    /// the flush after the move fails: the error is returned and the whole backup is at `dest`.
     pub fn write_backup(
         &mut self,
         dest: &Path,
@@ -320,13 +361,29 @@ impl Store {
     }
 
     /// A copy of the document in memory with what is on disk read into it: every snapshot
-    /// newer than the one the document is based on, then every log. The shared workspace lock
-    /// this store holds keeps a compaction from removing a segment meanwhile.
+    /// newer than the one the document is based on, then every log. A share of the workspace
+    /// lock keeps a compaction from removing a segment meanwhile: the one this store holds, or,
+    /// for a store that stands aside and keeps none, one taken for the copy.
     fn copy_with_local_changes(&mut self) -> Result<Copied> {
+        let _for_the_copy = if self.shared.is_none() {
+            let path = self.layout.workspace_lock();
+            Some(peer_lock::lock_shared(&path, self.waits.shared)?)
+        } else {
+            None
+        };
         let mut doc = WorkspaceDoc::from_snapshot(&self.doc.export_snapshot()?)?;
-        for (_, mut newer) in snapshot::load_newer(&self.layout, self.workspace, self.snapshot)? {
+        let unloadable = if self.kept.is_some() {
+            snapshot::Unloadable::PassOver
+        } else {
+            snapshot::Unloadable::PassOverForeign
+        };
+        for (_, mut newer) in
+            snapshot::load_newer(&self.layout, self.workspace, self.snapshot, unloadable)?
+        {
             doc.import(&newer.export_snapshot()?)?;
         }
+        #[cfg(test)]
+        super::tests::between_snapshots_and_logs_of_a_copy();
         let baseline = doc.doc.oplog_vv();
         let mut skipped = Vec::new();
         let loaded = load_logs(
@@ -359,13 +416,94 @@ fn destination_folder(layout: &Layout, dest: &Path) -> Result<PathBuf> {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
         _ => PathBuf::from("."),
     };
-    let real = |path: &Path| fs::canonicalize(path).map_err(|err| io_err(path, &err));
-    if real(&folder)?.starts_with(real(layout.root())?) {
+    if Store::lies_in_workspace(layout.root(), dest).map_err(|err| io_err(&folder, &err))? {
         return Err(StoreError::BackupInsideWorkspace(
             dest.display().to_string(),
         ));
     }
+    fs::canonicalize(&folder).map_err(|err| io_err(&folder, &err))?;
     Ok(folder)
+}
+
+/// Which folder or file a path leads to, whichever path that is.
+struct Identity {
+    volume: u64,
+    index: u64,
+    /// Windows gives these numbers to compare between files that are open.
+    #[cfg(windows)]
+    _open: File,
+}
+
+impl Identity {
+    #[cfg(unix)]
+    fn of(path: &Path) -> io::Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+
+        let metadata = fs::metadata(path)?;
+        Ok(Self {
+            volume: metadata.dev(),
+            index: metadata.ino(),
+        })
+    }
+
+    #[cfg(windows)]
+    fn of(path: &Path) -> io::Result<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        // Without it no folder is opened.
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        // No access to the content is asked for, so a folder that may not be listed is told
+        // apart as well.
+        let open = OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        let information = winapi_util::file::information(&open)?;
+        Ok(Self {
+            volume: information.volume_serial_number(),
+            index: information.file_index(),
+            _open: open,
+        })
+    }
+
+    /// Whether `path`, or a folder on the way up from it, leads here.
+    fn holds(&self, path: &Path) -> io::Result<bool> {
+        for step in path.ancestors() {
+            let found = Self::of(step)?;
+            if (found.volume, found.index) == (self.volume, self.index) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// The canonical path of the folder the file `dest` is in or, when that is not there, of the
+/// nearest folder above it that is.
+fn existing_folder(dest: &Path) -> io::Result<PathBuf> {
+    let mut folder = dest.parent().unwrap_or_else(|| Path::new(""));
+    loop {
+        let named = if folder.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            folder
+        };
+        match fs::canonicalize(named) {
+            Ok(real) => return Ok(real),
+            Err(err) => match folder.parent() {
+                Some(above) if nothing_there(&err) => folder = above,
+                _ => return Err(err),
+            },
+        }
+    }
+}
+
+/// Whether `err` says that a path names nothing, a path through a file included.
+fn nothing_there(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
 }
 
 /// Whether anything is at `path`, a link that leads nowhere included.
@@ -601,7 +739,7 @@ impl Archive<'_> {
     }
 }
 
-fn hex(digest: &[u8], path: &Path) -> Result<Sha256Hex> {
+pub(super) fn hex(digest: &[u8], path: &Path) -> Result<Sha256Hex> {
     let mut text = String::with_capacity(64);
     for byte in digest {
         let _ = write!(text, "{byte:02x}");
@@ -887,14 +1025,34 @@ mod tests {
             .path()
             .join("backups")
             .join(workspace.to_string())
-            .join("pre-schema-v5-6.keelbackup");
+            .join("pre-schema-v6-6.keelbackup");
         assert_eq!(
             BackupArchive::open(&written)
                 .unwrap()
                 .manifest()
                 .schema_version,
-            5
+            6
         );
+    }
+
+    /// The comparison [`Store::lies_in_workspace`] makes, on a path whose text does not start
+    /// with the folder's.
+    #[test]
+    fn a_folder_is_known_by_what_it_is_and_not_by_how_the_way_to_it_is_spelled() {
+        let scratch = ScratchDir::new("backup-identity");
+        let (dir, beside) = (scratch.path().join("ws"), scratch.path().join("ws-beside"));
+        fs::create_dir_all(dir.join("doc")).unwrap();
+        fs::create_dir_all(&beside).unwrap();
+        let workspace = Identity::of(&dir).unwrap();
+        let around = beside.join("..").join("ws").join("doc");
+        assert!(!around.starts_with(&dir));
+
+        assert!(workspace.holds(&around).unwrap());
+        assert!(workspace.holds(&dir).unwrap());
+        assert!(!workspace.holds(&beside).unwrap());
+        assert!(!workspace.holds(scratch.path()).unwrap());
+        // A step that cannot be looked at is an error, not another folder.
+        workspace.holds(&beside.join("not there")).unwrap_err();
     }
 
     /// A file that takes the name between the check and the move is not replaced.

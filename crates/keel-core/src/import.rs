@@ -27,7 +27,8 @@ use ::csv::{ByteRecord, ReaderBuilder};
 use keel_domain::node::TITLE_MAX_CHARS;
 use keel_domain::{
     AuthorContext, FieldDef, FieldId, FieldLookup, FieldType, LocalDate, NodeError, NodeId,
-    NodeKey, NodeKind, PersonId, StatusId, Write, allowed_parent, check_required, validate_raw,
+    NodeKey, NodeKind, PersonId, Priority, StatusId, Write, allowed_parent, check_required,
+    validate_raw,
 };
 use keel_store::WorkspaceDoc;
 use serde::{Deserialize, Serialize};
@@ -36,7 +37,8 @@ use serde_json::Value;
 use crate::commands::{BatchPlanner, Command, Env, LastRanks, Place, Plan};
 use crate::core::{Core, Executed};
 use crate::csv::{
-    AFTER_FIELDS, BEFORE_FIELDS, SEPARATOR, check_live_project, kind_text, unguarded,
+    AFTER_FIELDS, BEFORE_FIELDS, PRIORITY, SEPARATOR, check_live_project, kind_text, priority_text,
+    unguarded,
 };
 use crate::error::{KeelError, ValidationError};
 use crate::event::Version;
@@ -87,10 +89,10 @@ impl CsvDelimiter {
 pub struct CsvColumnMapping {
     /// The name of the column in the header row, compared ignoring case.
     pub column: String,
-    /// `key`, `title`, `type`, `parent`, `status`, `assignees`, `start`, `due`, `description`,
-    /// or a field of the project by name or ID; `field:<name or ID>` is a field whose name is
-    /// one of those words. Empty, or only white space, means the column is not read: no field
-    /// can have such a name.
+    /// `key`, `title`, `type`, `parent`, `status`, `priority`, `assignees`, `start`, `due`,
+    /// `description`, or a field of the project by name or ID; `field:<name or ID>` is a field
+    /// whose name is one of those words. Empty, or only white space, means the column is not
+    /// read: no field can have such a name.
     pub target: String,
 }
 
@@ -134,7 +136,29 @@ pub struct CsvProblem {
     pub row: u64,
     /// The column as the header names it, or `None` for a problem of the row as a whole.
     pub column: Option<String>,
+    /// What is wrong, in words every client can show: it names no client's way of putting it
+    /// right.
     pub reason: String,
+    /// `None` for a problem no client has its own remedy for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fault: Option<CsvFault>,
+}
+
+/// The problems whose remedy each client words its own way, such as with its control for the
+/// columns or its syntax for a mapping. A client tells them apart by this and not by the text of
+/// [`CsvProblem::reason`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum CsvFault {
+    /// No column is read as the title.
+    NoTitle,
+    /// A column named as the title is left out, and no other column is read as the title.
+    TitleIgnored,
+    /// The target of a mapping is the name of more than one field.
+    AmbiguousField,
+    /// The column of a mapping by name is the name of more than one column.
+    AmbiguousColumn,
 }
 
 /// How a column of a file is read.
@@ -205,6 +229,7 @@ pub struct CsvImportRow {
     pub parent: Option<CsvImportParent>,
     /// The name of the status, or `None` for the workflow's initial one.
     pub status: Option<String>,
+    pub priority: Option<Priority>,
     pub assignees: Vec<String>,
     pub start_date: Option<LocalDate>,
     pub due_date: Option<LocalDate>,
@@ -352,6 +377,7 @@ impl Core {
                     row,
                     column: None,
                     reason: error.to_string(),
+                    fault: None,
                 }),
                 Err((_, error)) => return Err(error),
             }
@@ -434,7 +460,7 @@ fn plan_rows(
                     assignees: row.values.assignees.clone(),
                     start_date: row.start_date,
                     due_date: row.due_date,
-                    priority: None,
+                    priority: row.priority,
                     fields: row.values.fields.clone(),
                 },
                 env,
@@ -758,6 +784,7 @@ enum Target {
     Kind,
     Parent,
     Status,
+    Priority,
     Assignees,
     Start,
     Due,
@@ -772,6 +799,7 @@ const BEFORE_TARGETS: [Target; BEFORE_FIELDS.len()] = [
     Target::Kind,
     Target::Parent,
     Target::Status,
+    Target::Priority,
     Target::Assignees,
     Target::Start,
     Target::Due,
@@ -835,19 +863,25 @@ fn fields_named<'a>(fields: &'a [FieldDef], text: &str) -> Vec<&'a FieldDef> {
         .collect()
 }
 
-fn one_field(fields: &[FieldDef], text: &str, none: String) -> Result<Target, String> {
+/// Why a mapping's target is none.
+type NoTarget = (String, Option<CsvFault>);
+
+fn one_field(fields: &[FieldDef], text: &str, none: String) -> Result<Target, NoTarget> {
     match fields_named(fields, text)[..] {
-        [] => Err(none),
+        [] => Err((none, None)),
         [field] => Ok(Target::Field(field.id)),
-        _ => Err(format!(
-            "more than one field of the project is named {}; name one with field:<ID> in --map",
-            shown(text.trim())
+        _ => Err((
+            format!(
+                "more than one field of the project is named {}",
+                shown(text.trim())
+            ),
+            Some(CsvFault::AmbiguousField),
         )),
     }
 }
 
-/// The target a `--map` names.
-fn mapped_target(text: &str, fields: &[FieldDef]) -> Result<Target, String> {
+/// The target a mapping names.
+fn mapped_target(text: &str, fields: &[FieldDef]) -> Result<Target, NoTarget> {
     let text = text.trim();
     if let Some((prefix, field)) = text.split_once(':')
         && prefix.eq_ignore_ascii_case("field")
@@ -857,7 +891,7 @@ fn mapped_target(text: &str, fields: &[FieldDef]) -> Result<Target, String> {
     }
     match fixed_column(text) {
         Some(Fixed::Read(target)) => Ok(target),
-        Some(Fixed::NotSet) => Err(format!("the import does not set {}", fold(text))),
+        Some(Fixed::NotSet) => Err((format!("the import does not set {}", fold(text)), None)),
         None => one_field(
             fields,
             text,
@@ -886,10 +920,16 @@ struct Columns<'a> {
 
 impl Columns<'_> {
     fn problem(&mut self, column: Option<&str>, reason: String) {
+        self.faulted(column, reason, None);
+    }
+
+    /// A problem of the header, with the fault a client words a remedy for.
+    fn faulted(&mut self, column: Option<&str>, reason: String, fault: Option<CsvFault>) {
         self.problems.push(CsvProblem {
             row: 1,
             column: column.map(str::to_owned),
             reason,
+            fault,
         });
     }
 
@@ -901,12 +941,15 @@ impl Columns<'_> {
             .collect();
         let [at] = found[..] else {
             let name = shown(&mapping.column);
-            let reason = if found.is_empty() {
-                format!("the file has no column {name}")
+            let (reason, fault) = if found.is_empty() {
+                (format!("the file has no column {name}"), None)
             } else {
-                format!("more than one column is named {name}, so --map cannot tell them apart")
+                (
+                    format!("more than one column is named {name}"),
+                    Some(CsvFault::AmbiguousColumn),
+                )
             };
-            self.problem(Some(&mapping.column), reason);
+            self.faulted(Some(&mapping.column), reason, fault);
             return;
         };
         self.choose(at, &mapping.target);
@@ -955,7 +998,7 @@ impl Columns<'_> {
                 let reason = format!("two columns are mapped to {}", target.name(self.fields));
                 self.problem(Some(&header[at]), reason);
             }
-            Err(reason) => self.problem(Some(&header[at]), reason),
+            Err((reason, fault)) => self.faulted(Some(&header[at]), reason, fault),
         }
     }
 
@@ -982,9 +1025,8 @@ impl Columns<'_> {
 
     /// Whether the column at `at` stands where the export writes the fields.
     fn between(&self, at: usize) -> bool {
-        is_exported(self.header)
-            && at >= BEFORE_FIELDS.len()
-            && at < self.header.len() - AFTER_FIELDS.len()
+        exported_fields_start(self.header)
+            .is_some_and(|start| at >= start && at < self.header.len() - AFTER_FIELDS.len())
     }
 
     /// Reads by their names the columns no mapping speaks of.
@@ -995,7 +1037,7 @@ impl Columns<'_> {
             if self.mapped[at] {
                 continue;
             }
-            // A column --map chose for the target takes it; this one is then not read.
+            // A column a mapping chose for the target takes it; this one is then not read.
             let target = self.by_name(name, self.between(at));
             let Some(target) = target.filter(|target| !self.asked.contains(target)) else {
                 continue;
@@ -1021,15 +1063,15 @@ impl Columns<'_> {
                 && matches!(fixed_column(&header[at]), Some(Fixed::Read(Target::Title)))
         });
         match left_out {
-            Some(at) => self.problem(
+            Some(at) => self.faulted(
                 Some(&header[at]),
-                "the import needs a title and this column is ignored; read it, or name another \
-                 with --map \"<column>=title\""
-                    .to_owned(),
+                "the import needs a title and this column is ignored".to_owned(),
+                Some(CsvFault::TitleIgnored),
             ),
-            None => self.problem(
+            None => self.faulted(
                 None,
-                "no column is the title; name one with --map \"<column>=title\"".to_owned(),
+                "no column is the title".to_owned(),
+                Some(CsvFault::NoTitle),
             ),
         }
     }
@@ -1058,18 +1100,30 @@ impl Columns<'_> {
     }
 }
 
-/// Whether the header begins and ends with the fixed columns of the export.
-fn is_exported(header: &[String]) -> bool {
-    header.len() >= BEFORE_FIELDS.len() + AFTER_FIELDS.len()
-        && header
-            .iter()
-            .zip(BEFORE_FIELDS)
-            .all(|(name, fixed)| fold(name) == fixed)
-        && header
-            .iter()
-            .rev()
-            .zip(AFTER_FIELDS.iter().rev())
-            .all(|(name, fixed)| fold(name) == *fixed)
+/// Where the fields start in a header that begins and ends with the fixed columns of the export,
+/// with the priority column or, as exports were written before there was one, without it. The two
+/// differ at the place of that column, so no header is both. `None` for any other header.
+fn exported_fields_start(header: &[String]) -> Option<usize> {
+    let ends = header
+        .iter()
+        .rev()
+        .zip(AFTER_FIELDS.iter().rev())
+        .all(|(name, fixed)| fold(name) == *fixed);
+    [true, false].into_iter().find_map(|with_priority| {
+        let before = || {
+            BEFORE_FIELDS
+                .into_iter()
+                .filter(move |fixed| with_priority || *fixed != PRIORITY)
+        };
+        let start = before().count();
+        (ends
+            && header.len() >= start + AFTER_FIELDS.len()
+            && header
+                .iter()
+                .zip(before())
+                .all(|(name, fixed)| fold(name) == fixed))
+        .then_some(start)
+    })
 }
 
 /// What each column is read as: as the mappings of `options` say, and by its name where they say
@@ -1229,6 +1283,7 @@ impl<'a> Reading<'a> {
             row,
             column: column.map(|at| self.header[at].clone()),
             reason: reason.into(),
+            fault: None,
         });
     }
 
@@ -1335,6 +1390,7 @@ impl<'a> Reading<'a> {
             }
         }
 
+        let priority = self.priority(record);
         let assignees = self.assignees(record, &mut values)?;
         let start_date = self.date(record, Target::Start);
         let due_date = self.date(record, Target::Due);
@@ -1374,6 +1430,7 @@ impl<'a> Reading<'a> {
                 title,
                 parent: None,
                 status,
+                priority,
                 assignees,
                 start_date,
                 due_date,
@@ -1383,6 +1440,27 @@ impl<'a> Reading<'a> {
             },
             links,
         ))
+    }
+
+    fn priority(&mut self, record: &Record) -> Option<Priority> {
+        let (at, cell) = self.cell(record, Target::Priority)?;
+        let wanted = fold(cell);
+        if wanted.is_empty() {
+            return None;
+        }
+        let priority = [
+            Priority::Low,
+            Priority::Medium,
+            Priority::High,
+            Priority::Urgent,
+        ]
+        .into_iter()
+        .find(|priority| priority_text(*priority) == wanted);
+        if priority.is_none() {
+            let reason = format!("{} is not low, medium, high or urgent", shown(cell.trim()));
+            self.problem(record.row, Some(at), reason);
+        }
+        priority
     }
 
     fn assignees(
@@ -1477,6 +1555,7 @@ impl<'a> Reading<'a> {
                         at.map_or_else(|| field.name.clone(), |at| self.header[at].clone()),
                     ),
                     reason: "the field is required and has no value".to_owned(),
+                    fault: None,
                 });
             }
             if let Some(value) = value {

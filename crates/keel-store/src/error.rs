@@ -69,8 +69,9 @@ pub enum StoreError {
     /// The folder was written by a newer Keel. It is refused before anything in it is touched.
     #[error("the workspace folder has format version {found}; this Keel reads up to {supported}")]
     NewerFormat { found: u32, supported: u32 },
-    /// A compaction holds the workspace exclusively; opening works again once it is done.
-    #[error("the workspace is locked by a compaction in another process")]
+    /// Another process holds the workspace exclusively to create, compact, migrate or restore
+    /// it, and still did after the wait; opening works again once it is done.
+    #[error("another process has the workspace to itself; wait for it to finish, then try again")]
     WorkspaceLocked,
     /// Other processes have the workspace open, so it cannot be compacted now.
     #[error("other processes have the workspace open; compaction needs it to itself")]
@@ -100,6 +101,17 @@ pub enum StoreError {
     #[error("{}", older_writer_message(*.writer, *.supported))]
     OlderWriter {
         writer: Client,
+        doc_version: u32,
+        supported: u32,
+    },
+    /// The newest snapshot is damaged or of another workspace and the store was opened from an
+    /// older one, so changes may be missing and the store is read-only. The message names the
+    /// files. Also for a store that [`Store::open_again`](crate::Store::open_again) kept
+    /// because its folder no longer gives back the document; the message then says why and how
+    /// to save it.
+    #[error("{message}")]
+    DamagedSnapshot {
+        message: String,
         doc_version: u32,
         supported: u32,
     },

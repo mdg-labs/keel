@@ -17,6 +17,7 @@
 //! document in memory and reloads it from what is stored.
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use keel_domain::{
     AuthorContext, Clock, CommitMeta, IdSource, IdSourceExt, NodeId, PeerId, Workspace, WorkspaceId,
@@ -28,11 +29,12 @@ use loro::{
 
 use crate::codec::{Reader, Result, Writer};
 use crate::error::StoreError;
+use crate::tree::Readable;
 
 /// The schema version a new document is written with and the newest this client opens for
 /// writing. Raising it needs a migration from the previous version in the registry and a
 /// fixture of that version (see the `migrate` module).
-pub const CURRENT_SCHEMA_VERSION: u32 = 5;
+pub const CURRENT_SCHEMA_VERSION: u32 = 6;
 
 pub(crate) const META: &str = "meta";
 /// The register in `meta` that older clients read as the schema version.
@@ -139,8 +141,11 @@ pub struct ChangeId {
 pub struct WorkspaceDoc {
     pub(crate) doc: LoroDoc,
     pub(crate) tree: LoroTree,
-    pub(crate) by_id: HashMap<NodeId, TreeID>,
+    /// Every tree node that carries an `id`, whether or not it can be read: history places its
+    /// records by it.
     pub(crate) by_tree: HashMap<TreeID, NodeId>,
+    /// The nodes the reads answer with, worked out on the first use after a load or an import.
+    pub(crate) readable: OnceLock<Readable>,
 }
 
 impl WorkspaceDoc {
@@ -198,8 +203,8 @@ impl WorkspaceDoc {
         Self {
             doc,
             tree,
-            by_id: HashMap::new(),
             by_tree: HashMap::new(),
+            readable: OnceLock::new(),
         }
     }
 
@@ -424,12 +429,10 @@ impl WorkspaceDoc {
         }
     }
 
-    /// Rebuilds the node ID to tree node maps from the tree. A node whose row has no readable
-    /// ID is left out; reading the nodes reports it.
+    /// Reads the node ID of every tree node again and forgets which nodes are readable.
     pub(crate) fn rescan(&mut self) {
-        self.by_id.clear();
-        self.by_tree.clear();
-        let mut found: Vec<(TreeID, NodeId)> = self
+        self.readable = OnceLock::new();
+        self.by_tree = self
             .tree
             .get_nodes(false)
             .into_iter()
@@ -443,13 +446,6 @@ impl WorkspaceDoc {
                 }
             })
             .collect();
-        // Two nodes carrying one ID cannot come from Keel's ID sources; the one with the
-        // lower tree ID answers, the same on every replica.
-        found.sort_by_key(|(tree_id, _)| (tree_id.peer, tree_id.counter));
-        for (tree_id, node_id) in found {
-            self.by_tree.insert(tree_id, node_id);
-            self.by_id.entry(node_id).or_insert(tree_id);
-        }
     }
 
     pub(crate) fn parent_param(parent: Option<TreeID>) -> TreeParentId {
@@ -496,7 +492,7 @@ fn record_schema_version(meta: &LoroMap, version: u32) -> Result<()> {
 /// over everything after byte 20, but reads none of bytes 4 to 16, so a flip there would be
 /// accepted unnoticed; Loro writes them as zero, and so a blob with anything else there is not
 /// the blob that was exported.
-fn check_blob(bytes: &[u8]) -> Result<()> {
+pub(crate) fn check_blob(bytes: &[u8]) -> Result<()> {
     if bytes.len() < BLOB_MIN_LEN {
         return Err(StoreError::InvalidBlob(format!(
             "{} bytes is shorter than a header",

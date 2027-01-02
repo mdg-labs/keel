@@ -18,7 +18,8 @@
 //!   search entry. Its project is found by walking its ancestors in the document. When the
 //!   project or the workflow a node follows differs from what its old row said, the nodes that
 //!   derive from it (the children of a node whose project changed, the items of a project whose
-//!   workflow changed) are written again as well.
+//!   workflow changed) are written again as well. So is everything below a node whose parent
+//!   changed, at any depth: it now lies on another level, which decides what of it is read.
 //! * A node whose own **deletion** differs from the one its old row held (it was deleted,
 //!   restored, or deleted again with another time or person) changes what the nodes it marked
 //!   read as their tombstone: those nodes (`cascaded_from` names it) are written again, also
@@ -32,6 +33,14 @@
 //!   gains an **option** the index does not hold: an item can hold a value naming an option the
 //!   field did not define yet, which has no row until the option exists. Renaming, re-ranking
 //!   and deleting options the index holds change no item's value rows.
+//!
+//! A node the document cannot read is left out of its reads together with what hangs below it
+//! (`keel_store`), and history names only the node whose row changed. So the children the index
+//! held under a node that is written again are compared with the children the document has: those
+//! on one side only are written again too, and so on down, which removes a subtree that is no
+//! longer read and adds one that is read again. A field definition that is no longer read, or
+//! that the index did not hold while a node left alone holds a value for it, rebuilds the whole
+//! index, as which rows depend on it is not known either.
 //!
 //! Nothing is stored about visibility: a node's `deleted` column is set when the document gives
 //! the node a tombstone, which is its own or the one the store derives from a `deleted_with` mark
@@ -121,32 +130,35 @@ impl IndexChange {
 /// What the incremental update reads from the document: one entity at a time, next to the
 /// whole-document read of [`WorkspaceRead`], which a rebuild uses.
 pub trait IndexSource: WorkspaceRead {
-    /// The person, live or deleted.
+    /// The person, live or deleted; `None` when the document holds none that can be read.
     ///
     /// # Errors
     ///
-    /// [`ReadError`] when the stored row is malformed.
+    /// [`ReadError`] when the document cannot be read.
     fn person(&self, id: PersonId) -> Result<Option<Person>, ReadError>;
 
-    /// The workflow with its statuses, live or deleted.
+    /// The workflow with its statuses, live or deleted; `None` when the document holds none
+    /// that can be read.
     ///
     /// # Errors
     ///
-    /// [`ReadError`] when the stored row is malformed.
+    /// [`ReadError`] when the document cannot be read.
     fn workflow(&self, id: WorkflowId) -> Result<Option<Workflow>, ReadError>;
 
-    /// The field definition with its options, live or deleted.
+    /// The field definition with its options, live or deleted; `None` when the document holds
+    /// none that can be read.
     ///
     /// # Errors
     ///
-    /// [`ReadError`] when the stored row is malformed.
+    /// [`ReadError`] when the document cannot be read.
     fn field(&self, id: FieldId) -> Result<Option<FieldDef>, ReadError>;
 
-    /// The node, live or deleted, with its parent (`None` for a root).
+    /// The node, live or deleted, with its parent (`None` for a root); `None` when the
+    /// document holds none that can be read.
     ///
     /// # Errors
     ///
-    /// [`ReadError`] when the stored node is malformed.
+    /// [`ReadError`] when the document cannot be read.
     fn node(&self, id: NodeId) -> Result<Option<(Node, Option<NodeId>)>, ReadError>;
 
     /// The children of `parent` (the roots when `None`) in their resolved order, deleted ones
@@ -184,8 +196,9 @@ impl Index {
     ///
     /// Everything is written in one transaction that records `version` last, so a failure
     /// leaves the previous rows and the previous version. Unless the whole index is rebuilt,
-    /// the document is read for the entities that are written again only; a read that fails
-    /// fails the update and writes nothing.
+    /// the document is read for the entities that are written again, the children of the nodes
+    /// among them, and every node when a field is new to the index; a read that fails fails the
+    /// update and writes nothing.
     ///
     /// # Errors
     ///
@@ -255,31 +268,8 @@ fn apply(
         }
     }
 
-    for id in &fields {
-        let Some(def) = source.field(*id)? else {
-            continue;
-        };
-        let old: Option<String> = tx
-            .query_row(
-                "SELECT field_type FROM fields WHERE id = ?1",
-                [id.to_string()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(old) = old else {
-            continue;
-        };
-        if old != field_type_tag(def.field_type) {
-            return Ok(Step::Rebuild);
-        }
-        let held = option_ids(tx, *id)?;
-        if def
-            .options
-            .iter()
-            .any(|option| !held.contains(&option.id.to_string()))
-        {
-            return Ok(Step::Rebuild);
-        }
+    if fields_need_a_rebuild(tx, source, &fields, &seen_nodes)? {
+        return Ok(Step::Rebuild);
     }
 
     for id in people {
@@ -330,6 +320,54 @@ fn apply(
         [version],
     )?;
     Ok(Step::Done)
+}
+
+/// Whether what happened to `fields` changes rows of nodes this update cannot name (see the
+/// module docs); `rewritten` are the nodes it writes again anyway.
+fn fields_need_a_rebuild(
+    tx: &Transaction<'_>,
+    source: &dyn IndexSource,
+    fields: &[FieldId],
+    rewritten: &HashSet<NodeId>,
+) -> Result<bool, IndexError> {
+    for id in fields {
+        let old: Option<String> = tx
+            .query_row(
+                "SELECT field_type FROM fields WHERE id = ?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let (old, def) = match (old, source.field(*id)?) {
+            (Some(old), Some(def)) => (old, def),
+            // The field is no longer read: the rows of its values would stay.
+            (Some(_), None) => return Ok(true),
+            // The index did not hold it: a node holding a value for it has no row for that
+            // value unless the node is written again.
+            (None, Some(_)) => {
+                let left_alone = source.nodes()?.iter().any(|entry| {
+                    entry.node.field_values.contains_key(id) && !rewritten.contains(&entry.node.id)
+                });
+                if left_alone {
+                    return Ok(true);
+                }
+                continue;
+            }
+            (None, None) => continue,
+        };
+        if old != field_type_tag(def.field_type) {
+            return Ok(true);
+        }
+        let held = option_ids(tx, *id)?;
+        if def
+            .options
+            .iter()
+            .any(|option| !held.contains(&option.id.to_string()))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The IDs of the options the index holds for `field`, deleted ones included.
@@ -560,6 +598,42 @@ impl<'a> NodePass<'a> {
         Ok(())
     }
 
+    /// The nodes whose rows name `id` as their parent.
+    fn held_children(&self, id: &str) -> Result<Vec<NodeId>, IndexError> {
+        node_ids(self.tx, "SELECT id FROM nodes WHERE parent_id = ?1", id)
+    }
+
+    /// Every node below `id`, at any depth, in the index or in the document.
+    fn nodes_below(&self, id: NodeId) -> Result<Vec<NodeId>, IndexError> {
+        let mut found = Vec::new();
+        let mut seen = HashSet::from([id]);
+        let mut stack = vec![id];
+        while let Some(at) = stack.pop() {
+            let held = self.held_children(&at.to_string())?;
+            for child in held.into_iter().chain(self.source.children(Some(at))?) {
+                if seen.insert(child) {
+                    found.push(child);
+                    stack.push(child);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// The nodes that are below `id` only in the index or only in the document.
+    fn changed_children(&mut self, id: NodeId) -> Result<Vec<NodeId>, IndexError> {
+        let held = self.held_children(&id.to_string())?;
+        let current = &self.siblings(Some(id))?.index;
+        let mut changed: Vec<NodeId> = held
+            .iter()
+            .filter(|child| !current.contains_key(child))
+            .copied()
+            .collect();
+        let held: HashSet<NodeId> = held.into_iter().collect();
+        changed.extend(current.keys().filter(|child| !held.contains(child)));
+        Ok(changed)
+    }
+
     /// Writes the rows of one node again and returns the nodes whose rows derive from what
     /// changed in it.
     fn write_node(&mut self, id: NodeId) -> Result<Vec<NodeId>, IndexError> {
@@ -587,7 +661,19 @@ impl<'a> NodePass<'a> {
         }
 
         let Some((node, parent)) = self.node(id)?.clone() else {
-            return Ok(Vec::new());
+            if old.is_none() {
+                return Ok(Vec::new());
+            }
+            // The document no longer answers this ID with a node: what the index held below it
+            // is written again, and so are the nodes it marked, which read their tombstone
+            // from it.
+            let mut dependents = self.held_children(&id_text)?;
+            dependents.extend(node_ids(
+                self.tx,
+                "SELECT id FROM nodes WHERE cascaded_from = ?1",
+                &id_text,
+            )?);
+            return Ok(dependents);
         };
         let project = self.project_of(id)?;
         let category = match node.status {
@@ -616,7 +702,7 @@ impl<'a> NodePass<'a> {
             &self.fields,
         )?;
 
-        let mut dependents = Vec::new();
+        let mut dependents = self.changed_children(id)?;
         // The nodes marked by this node's deletion read their tombstone from its row: when the
         // node's own deletion is not the one the index held (it was deleted, restored, or
         // deleted again by someone else), they are written again, whether or not the change
@@ -634,6 +720,11 @@ impl<'a> NodePass<'a> {
             )?);
         }
         if let Some(old) = old {
+            // A node that moved takes what is below it to another level, which decides what of
+            // it is read.
+            if old.parent != entry.parent.map(|parent| parent.to_string()) {
+                dependents.extend(self.nodes_below(id)?);
+            }
             if old.project != project.map(|project| project.to_string()) {
                 dependents.extend(self.source.children(Some(id))?);
             }

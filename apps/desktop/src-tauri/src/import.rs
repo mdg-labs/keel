@@ -182,7 +182,7 @@ fn unreadable(path: &Path, error: &io::Error) -> CommandError {
 /// `mapping`, as one command of the app's author. With no such plan it is a `conflict` and nothing
 /// is written; the plan is used once, however the apply ends. A write that fails after its commit
 /// was made is answered as `CsvImportOutcome` says while the workspace stays open, and as
-/// `workspace_closed`, with the core's message, when it does not.
+/// `workspace_closed`, with the core's message and `outcome_unknown` set, when it does not.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri injects `State` by value only.
 pub async fn import_csv_apply(
@@ -233,16 +233,11 @@ fn outcome(
             executed,
             failure: Some(message),
         }),
-        Err(error) => {
-            let unknown = matches!(error, KeelError::OutcomeUnknown(_));
-            match session.classify(error) {
-                // A workspace that is still open; a closed one is answered as closed.
-                CommandError::Other { message } if unknown => {
-                    Ok(CsvImportOutcome::Unknown { message })
-                }
-                failed => Err(failed),
-            }
-        }
+        Err(error) => match session.classify(error) {
+            // A workspace that is still open; a closed one is answered as closed.
+            CommandError::OutcomeUnknown { message } => Ok(CsvImportOutcome::Unknown { message }),
+            failed => Err(failed),
+        },
     }
 }
 
@@ -264,8 +259,8 @@ mod tests {
     use std::time::Duration;
 
     use keel_core::{
-        AuthorContext, Client, Command, CsvColumnKind, Filter, ItemQuery, Predicate, Query,
-        QueryResult,
+        AuthorContext, Client, Command, CsvColumnKind, Filter, ItemQuery, Predicate, Priority,
+        Query, QueryResult,
     };
     use tauri::test::{MockRuntime, mock_app};
     use tauri::{Listener, Manager};
@@ -483,6 +478,20 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_answers_the_priority_of_each_row() {
+        let app = App::new();
+        let alpha = app.project("Alpha", "ALPHA");
+        let path = app.file("a.csv", "title,Prio\nFirst,HIGH\nSecond,\n");
+
+        let shown = app
+            .plan(&path, alpha, &[map(1, "Prio", "priority")])
+            .unwrap();
+
+        let priorities: Vec<_> = shown.rows.iter().map(|row| row.values.priority).collect();
+        assert_eq!(priorities, [Some(Priority::High), None]);
+    }
+
+    #[test]
     fn the_rows_and_problems_answered_are_capped_and_the_totals_are_not() {
         let app = App::new();
         let alpha = app.project("Alpha", "ALPHA");
@@ -622,6 +631,31 @@ mod tests {
             Err(KeelError::Storage("the disk is full".to_owned())),
         );
         assert!(refused.is_err(), "{refused:?}");
+    }
+
+    #[test]
+    fn a_write_that_closes_the_workspace_is_answered_as_closed_with_an_unknown_outcome() {
+        let app = App::new();
+        let alpha = app.project("Alpha", "ALPHA");
+        let path = app.file("a.csv", "title\nOne\n");
+        app.plan(&path, alpha, &[]).unwrap();
+        fs::write(app.folder().join("workspace.json"), b"not a workspace").unwrap();
+        app.state()
+            .session()
+            .unwrap()
+            .with_core(|core| core.fail_next_command_append(true));
+
+        let answer = app.apply(&path, alpha, &[]);
+
+        let Err(CommandError::WorkspaceClosed {
+            message,
+            outcome_unknown,
+        }) = answer
+        else {
+            panic!("a closed workspace: {answer:?}");
+        };
+        assert!(outcome_unknown, "{message}");
+        assert!(message.contains("not known whether"), "{message}");
     }
 
     #[test]

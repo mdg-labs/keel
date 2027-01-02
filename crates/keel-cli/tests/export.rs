@@ -5,8 +5,12 @@
 mod common;
 
 use std::fs;
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
-use common::{TempDir, config, create, dir, folder, human, item, keel, project, run, run_keel};
+use common::{
+    TempDir, config, create, damage_newest_snapshot, dir, finish, folder, human, item, keel,
+    project, run, run_keel,
+};
 use keel_core::{Command as CoreCommand, Core, ExportScope, NodeId, NodeKind};
 
 struct Home {
@@ -41,7 +45,7 @@ fn ok(data: &TempDir, args: &[&str]) -> String {
     out.stdout
 }
 
-fn names_in(path: &std::path::Path) -> Vec<String> {
+fn names_in(path: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(path)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -318,4 +322,248 @@ fn export_csv_reads_a_read_only_workspace_and_changes_none() {
     assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(out.stdout, csv);
     assert!(out.stderr.contains("read-only"), "{out:?}");
+}
+
+/// Makes `at` a link to the folder `to`: a junction on Windows, which needs no privilege.
+fn link_folder(at: &Path, to: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(at)
+            .arg(to)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+/// Every file under `path`.
+fn files_under(path: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(path).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            found.extend(files_under(&entry.path()));
+        } else {
+            found.push(entry.path());
+        }
+    }
+    found
+}
+
+/// Both exports to `target`, from the working directory `cwd`, are refused as a backup to it is.
+fn refused(data: &TempDir, cwd: &Path, target: &Path) {
+    for format in [
+        &["export", "json"][..],
+        &["export", "csv", "--project", "KEEL"][..],
+    ] {
+        let out = finish(
+            keel(&dir(data))
+                .current_dir(cwd)
+                .arg("--json")
+                .args(format)
+                .arg("-o")
+                .arg(target)
+                .output()
+                .unwrap(),
+        );
+        let shown = target.display();
+        assert_eq!(out.code, 1, "{format:?} {shown}: {out:?}");
+        assert_eq!(out.stdout, "", "{format:?} {shown}");
+        assert_eq!(out.error()["kind"], "validation", "{format:?} {out:?}");
+        assert_eq!(
+            out.error()["message"],
+            format!(
+                "invalid: {} is inside the workspace folder; an export is written outside it",
+                target.display()
+            ),
+            "{format:?}"
+        );
+    }
+}
+
+#[test]
+fn an_export_to_the_workspace_file_is_refused_and_the_file_stays() {
+    let data = TempDir::new();
+    let _home = home(&data);
+    let manifest = folder(&data, "Home").join("workspace.json");
+    let before = fs::read(&manifest).unwrap();
+
+    refused(&data, &data.path(""), &manifest);
+
+    assert_eq!(fs::read(&manifest).unwrap(), before);
+}
+
+#[test]
+fn every_way_into_the_workspace_folder_is_refused() {
+    let data = TempDir::new();
+    let _home = home(&data);
+    let workspace = folder(&data, "Home");
+    let manifest = workspace.join("workspace.json");
+    let before = fs::read(&manifest).unwrap();
+    let out_dir = data.path("out");
+    fs::create_dir_all(&out_dir).unwrap();
+    let link = out_dir.join("link");
+    link_folder(&link, &workspace);
+
+    let mut inside = vec![
+        workspace.join("doc").join("..").join("workspace.json"),
+        out_dir
+            .join("..")
+            .join("data")
+            .join("workspaces")
+            .join("Home")
+            .join("workspace.json"),
+        PathBuf::from(format!("{}{MAIN_SEPARATOR}", manifest.display())),
+        workspace.join("doc").join("keel.json"),
+        workspace.join("not there").join("keel.json"),
+        workspace
+            .join("not there")
+            .join("nor this")
+            .join("keel.json"),
+        link.join("workspace.json"),
+        link.join("not there").join("keel.json"),
+        link.clone(),
+    ];
+    if cfg!(windows) {
+        inside.push(PathBuf::from(manifest.to_str().unwrap().to_uppercase()));
+        inside.push(fs::canonicalize(&workspace).unwrap().join("workspace.json"));
+    }
+    if cfg!(windows) {
+        // Windows drops the period at the end of a folder's name.
+        inside.push(
+            workspace
+                .parent()
+                .unwrap()
+                .join("Home.")
+                .join("workspace.json"),
+        );
+    }
+    for target in &inside {
+        refused(&data, &out_dir, target);
+    }
+    if cfg!(windows) {
+        // Relative to the working directory on that drive.
+        let drive: String = workspace.to_str().unwrap().chars().take(2).collect();
+        refused(
+            &data,
+            &workspace,
+            Path::new(&format!("{drive}workspace.json")),
+        );
+    }
+    refused(&data, &workspace, Path::new("workspace.json"));
+    refused(&data, &workspace.join("doc"), Path::new("../keel.json"));
+    refused(
+        &data,
+        &dir(&data),
+        Path::new("workspaces/Home/workspace.json"),
+    );
+
+    assert_eq!(fs::read(&manifest).unwrap(), before);
+    for file in files_under(&workspace) {
+        let temporary = file.extension().is_some_and(|ext| ext == "tmp");
+        let exported = file.file_name().is_some_and(|name| name == "keel.json");
+        assert!(!temporary && !exported, "{}", file.display());
+    }
+    assert!(!workspace.join("not there").exists());
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    fs::remove_dir(&link)
+        .or_else(|_| fs::remove_file(&link))
+        .unwrap();
+
+    // As for a backup, only the folder of the workspace itself is refused.
+    let beside = workspace.parent().unwrap().join("beside.json");
+    ok(&data, &["export", "json", "-o", beside.to_str().unwrap()]);
+    assert!(beside.is_file());
+}
+
+#[test]
+fn a_network_share_of_the_workspace_folder_is_the_workspace_folder() {
+    let data = TempDir::new();
+    let _home = home(&data);
+    let workspace = folder(&data, "Home");
+    let manifest = workspace.join("workspace.json");
+    let real = fs::canonicalize(&manifest).unwrap();
+    // The administrative share of the drive: Windows only, and not on every machine.
+    let Some(shared) = real
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .and_then(|text| text.split_once(r":\"))
+        .map(|(drive, rest)| PathBuf::from(format!(r"\\localhost\{drive}$\{rest}")))
+        .filter(|shared| fs::metadata(shared).is_ok())
+    else {
+        eprintln!("skipped: no administrative share of this drive can be read here");
+        return;
+    };
+    let source = data.path("spec.txt");
+    fs::write(&source, b"abc").unwrap();
+    ok(
+        &data,
+        &["task", "attach", "KEEL-1", source.to_str().unwrap()],
+    );
+    let before = fs::read(&manifest).unwrap();
+
+    refused(&data, &data.path(""), &shared);
+
+    let target = shared.to_str().unwrap();
+    for args in [
+        &["task", "attachment", "KEEL-1", "spec.txt", "-o", target][..],
+        &["workspace", "backup", target, "--force"][..],
+    ] {
+        let out = run_keel(&data, args);
+        assert_eq!(out.code, 1, "{args:?}: {out:?}");
+        assert!(
+            out.stderr.contains("inside the workspace folder"),
+            "{args:?}: {out:?}"
+        );
+    }
+    assert_eq!(fs::read(&manifest).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_file_of_the_workspace_is_refused_and_stays_a_link() {
+    let data = TempDir::new();
+    let _home = home(&data);
+    let manifest = folder(&data, "Home").join("workspace.json");
+    let before = fs::read(&manifest).unwrap();
+    let link = data.path("keel.json");
+    std::os::unix::fs::symlink(&manifest, &link).unwrap();
+
+    refused(&data, &data.path(""), &link);
+
+    assert_eq!(fs::read(&manifest).unwrap(), before);
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+}
+
+#[test]
+fn a_workspace_that_is_read_only_past_a_damaged_snapshot_still_refuses_its_own_folder() {
+    let data = TempDir::new();
+    // Not `home`: the damage adds projects under keys of its own.
+    let mut core = create(&data, "Home", 1);
+    let keel_project = project(&mut core, "Keel", "KEEL");
+    item(&mut core, NodeKind::Task, keel_project, "Write docs");
+    drop(core);
+    let workspace = folder(&data, "Home");
+    damage_newest_snapshot(&workspace);
+    let manifest = workspace.join("workspace.json");
+    let before = fs::read(&manifest).unwrap();
+
+    let out = run_keel(&data, &["export", "json", "-o", manifest.to_str().unwrap()]);
+    assert_eq!(out.code, 1, "{out:?}");
+    assert!(out.stderr.contains("read-only"), "{out:?}");
+    assert!(
+        out.stderr
+            .contains("is inside the workspace folder; an export is written outside it"),
+        "{out:?}"
+    );
+    assert_eq!(fs::read(&manifest).unwrap(), before);
+
+    let outside = data.path("keel.json");
+    let out = run_keel(&data, &["export", "json", "-o", outside.to_str().unwrap()]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(fs::read_to_string(&outside).unwrap().contains("Write docs"));
 }

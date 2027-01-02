@@ -78,9 +78,10 @@ describe("Content security policy", () => {
     const timeline = inside("region", "Timeline");
     await (await find(browser, "row", "Dated task", { partial: true, within: timeline })).click();
 
-    // The description is a CodeMirror editor, which adds its styles to the page itself.
+    // The description is edited in CodeMirror, which adds its styles to the page itself; the editor
+    // is opened from the rendered view.
     const panel = inside("dialog", "Item details");
-    await (await find(browser, "textbox", "Description", { within: panel })).click();
+    await (await find(browser, "button", "Edit description", { within: panel })).click();
     await browser.keys("**bold**");
     await (await find(browser, "button", "Close", { within: panel })).click();
     await waitForGone(browser, "dialog", "Item details");

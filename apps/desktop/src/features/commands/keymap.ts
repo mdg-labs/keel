@@ -270,6 +270,20 @@ export const KEYMAP: readonly Binding[] = [
     keys: ["Escape"],
   },
   {
+    id: "panel:open-page",
+    title: "Open the item as a page",
+    group: "Item panel",
+    scope: "elsewhere",
+    keys: ["alt+Enter"],
+  },
+  {
+    id: "palette:open-page",
+    title: "Open the chosen item as a page",
+    group: "Command palette",
+    scope: "elsewhere",
+    keys: ["shift+Enter"],
+  },
+  {
     id: "palette:open",
     title: "Command palette",
     group: "Everywhere",

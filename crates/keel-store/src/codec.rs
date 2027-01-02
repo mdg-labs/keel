@@ -56,29 +56,29 @@ impl Reader {
         StoreError::malformed(self.entity, &self.id, format!("{key}: {reason}"))
     }
 
-    pub(crate) fn value(&self, key: &str) -> Option<LoroValue> {
-        match self.map.get(key)? {
-            ValueOrContainer::Value(value) => Some(value),
-            ValueOrContainer::Container(_) => None,
+    /// The value under `key`, `None` when the key is missing. A child container is a wrong
+    /// shape (`wanted` says which shape was expected), never an absent value.
+    pub(crate) fn value(&self, key: &str, wanted: &str) -> Result<Option<LoroValue>> {
+        match self.map.get(key) {
+            None => Ok(None),
+            Some(ValueOrContainer::Value(value)) => Ok(Some(value)),
+            Some(ValueOrContainer::Container(_)) => Err(self.bad(key, wanted)),
         }
     }
 
     pub(crate) fn str(&self, key: &str) -> Result<String> {
-        match self.value(key) {
+        match self.value(key, "not text")? {
             Some(LoroValue::String(text)) => Ok(text.to_string()),
             Some(_) => Err(self.bad(key, "not text")),
             None => Err(self.bad(key, "missing")),
         }
     }
 
-    /// The scalar under `key`: `None` when the key is missing or holds `null`. A child container
-    /// is a wrong shape, not an absent value.
+    /// The scalar under `key`: `None` when the key is missing or holds `null`.
     fn opt_scalar(&self, key: &str, wanted: &str) -> Result<Option<LoroValue>> {
-        match self.map.get(key) {
-            None | Some(ValueOrContainer::Value(LoroValue::Null)) => Ok(None),
-            Some(ValueOrContainer::Value(value)) => Ok(Some(value)),
-            Some(ValueOrContainer::Container(_)) => Err(self.bad(key, wanted)),
-        }
+        Ok(self
+            .value(key, wanted)?
+            .filter(|value| !matches!(value, LoroValue::Null)))
     }
 
     pub(crate) fn opt_str(&self, key: &str) -> Result<Option<String>> {
@@ -90,7 +90,7 @@ impl Reader {
     }
 
     pub(crate) fn i64(&self, key: &str) -> Result<i64> {
-        match self.value(key) {
+        match self.value(key, "not an integer")? {
             Some(LoroValue::I64(number)) => Ok(number),
             Some(_) => Err(self.bad(key, "not an integer")),
             None => Err(self.bad(key, "missing")),
@@ -106,7 +106,7 @@ impl Reader {
     }
 
     pub(crate) fn bool(&self, key: &str) -> Result<bool> {
-        match self.value(key) {
+        match self.value(key, "not a boolean")? {
             Some(LoroValue::Bool(flag)) => Ok(flag),
             Some(_) => Err(self.bad(key, "not a boolean")),
             None => Err(self.bad(key, "missing")),
@@ -378,6 +378,29 @@ mod tests {
                 format!("{key}: not an integer")
             );
         }
+    }
+
+    #[test]
+    fn a_required_value_held_by_a_child_container_is_a_wrong_shape_not_missing() {
+        let doc = LoroDoc::new();
+        let map = row(&doc);
+        map.insert_container("held", LoroMap::new()).unwrap();
+        let reader = Reader::new(map, "test", "row");
+
+        assert_eq!(reason(reader.str("held").unwrap_err()), "held: not text");
+        assert_eq!(
+            reason(reader.i64("held").unwrap_err()),
+            "held: not an integer"
+        );
+        assert_eq!(
+            reason(reader.bool("held").unwrap_err()),
+            "held: not a boolean"
+        );
+        assert_eq!(
+            reason(reader.value("held", "not a list").unwrap_err()),
+            "held: not a list"
+        );
+        assert_eq!(reader.value("missing", "not a list").unwrap(), None);
     }
 
     #[test]

@@ -34,8 +34,9 @@ pub enum Query {
     Workspace,
     /// The peers that wrote to the workspace, and the person and client behind each.
     Peers,
-    /// The people of the workspace, in creation order; deleted ones only with `include_deleted`
-    /// (an assignee that was deleted is resolved through it).
+    /// The people of the workspace, in ID order; deleted ones only with `include_deleted` (an
+    /// assignee that was deleted is resolved through it). ID order is not creation order: the
+    /// person of an agent identity has a derived ID, which sorts before every generated one.
     ListPeople {
         #[serde(default)]
         include_deleted: bool,
@@ -67,11 +68,11 @@ pub enum Query {
     /// delete.
     GetProject { id: NodeId },
     /// One epic, task or subtask with its description. A deleted item, and one that is shown
-    /// nowhere (below a deleted project, or a subtask whose task is deleted), is absent unless
-    /// `include_deleted`; a project is never an item. `parent` is the node the item is shown
-    /// under: its parent in the tree, or the nearest live ancestor when that parent is deleted;
-    /// with `include_deleted` it is the parent in the tree. `unreadable_fields` names the fields
-    /// whose stored value the core does not read for the field's current type.
+    /// nowhere (below a deleted project), is absent unless `include_deleted`; a project is
+    /// never an item. `parent` is the node the item is shown under: its parent in the tree, or
+    /// the nearest live ancestor when that parent is deleted; with `include_deleted` it is the
+    /// parent in the tree. `unreadable_fields` names the fields whose stored value the core does
+    /// not read for the field's current type.
     GetItem {
         id: NodeId,
         #[serde(default)]
@@ -188,10 +189,11 @@ pub enum Query {
     /// (the workspace's views are not among them, and neither is a view of another project). The
     /// project is not looked up: a project that does not exist, or was deleted, has the views
     /// that name it. A view that cannot be read is not in `views` but in `unreadable`, in every
-    /// answer, whatever the scope and `include_deleted` (its scope is not known). The views are
-    /// read from the document and returned as stored: a view whose filter, sort, grouping or
-    /// columns name a deleted or missing field, status, person or project is listed unchanged,
-    /// and a read writes nothing. The answer is [`QueryResult::Views`].
+    /// answer, whatever the scope and `include_deleted` (its scope is not known); one stored
+    /// under a key that is not a view ID is in neither, only in `Core::unreadable_rows`. The
+    /// views are read from the document and returned as stored: a view whose filter, sort,
+    /// grouping or columns name a deleted or missing field, status, person or project is listed
+    /// unchanged, and a read writes nothing. The answer is [`QueryResult::Views`].
     ListViews {
         #[serde(default)]
         scope: Option<NodeId>,
@@ -211,17 +213,17 @@ pub enum Query {
     ///   whose ends are in two projects (an item was moved after it was written) belongs to
     ///   neither.
     /// - A deleted dependency is left out unless `include_deleted`.
-    /// - A dependency with an end that is deleted, shown nowhere (below a deleted project, or a
-    ///   subtask whose task is deleted) or not an item (a project, or a node the document does
-    ///   not hold) is left out unless `include_deleted`: it is hidden and not removed, so
-    ///   restoring the item brings the dependency back with no write. With `include_deleted`
-    ///   the end that is not an item has no node on its row, and the state is
-    ///   [`Unscheduled`](DependencyState::Unscheduled).
+    /// - A dependency with an end that is deleted, shown nowhere (below a deleted project) or
+    ///   not an item (a project, or a node the document does not hold) is left out unless
+    ///   `include_deleted`: it is hidden and not removed, so restoring the item brings the
+    ///   dependency back with no write. With `include_deleted` the end that is not an item has
+    ///   no node on its row, and the state is [`Unscheduled`](DependencyState::Unscheduled).
     /// - Of two live rows for one pair of ends (two replicas added the dependency concurrently),
     ///   the earlier by `(created_at, id)` is listed and the other is not, whatever
     ///   `include_deleted` says. A deleted row for the pair does not hide a live one.
     /// - A row that cannot be read is not in `dependencies` but in `unreadable`, in every
-    ///   answer, whatever the project and `include_deleted` (its ends are not known).
+    ///   answer, whatever the project and `include_deleted` (its ends are not known); one stored
+    ///   under a key that is not a dependency ID is in neither, only in `Core::unreadable_rows`.
     ListDependencies {
         project: NodeId,
         #[serde(default)]
@@ -429,7 +431,7 @@ pub struct ItemPage {
 pub struct ViewList {
     /// The views asked for, by `rank`, then ID.
     pub views: Vec<SavedView>,
-    /// The views of the document that could not be read, by ID, whatever was asked for.
+    /// The views stored under a view ID that could not be read, by ID, whatever was asked for.
     pub unreadable: Vec<UnreadableView>,
 }
 
@@ -454,7 +456,8 @@ pub struct DependencyRow {
 pub struct DependencyList {
     /// The dependencies asked for, by creation time, then ID.
     pub dependencies: Vec<DependencyRow>,
-    /// The dependencies of the document that could not be read, by ID, whatever was asked for.
+    /// The dependencies stored under a dependency ID that could not be read, by ID, whatever
+    /// was asked for.
     pub unreadable: Vec<UnreadableDependency>,
 }
 

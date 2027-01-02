@@ -299,14 +299,14 @@ mod doc {
     fn schema_version() {
         let doc = new_doc(1);
         assert_eq!(doc.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-        assert_eq!(CURRENT_SCHEMA_VERSION, 5);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 6);
         assert_eq!(doc.schema_register().unwrap(), CURRENT_SCHEMA_VERSION);
         assert_eq!(doc.workspace_id().unwrap(), id(1));
         let export = doc.canonical_export();
-        assert_eq!(export["meta"]["schema_version"], serde_json::json!(5));
+        assert_eq!(export["meta"]["schema_version"], serde_json::json!(6));
         assert_eq!(
             export["meta"]["schema_versions"],
-            serde_json::json!({ "5": true }),
+            serde_json::json!({ "6": true }),
             "a new document records the version it was created at"
         );
         assert_eq!(
@@ -561,16 +561,17 @@ mod doc {
         commit(&mut base, 1);
         let mut a = fork(&mut base, 11);
         let mut b = fork(&mut base, 12);
-        for (doc, n, assignee, alias, file) in [
-            (&mut a, 2, 0x10, "KEEL-8", "a.txt"),
-            (&mut b, 3, 0x11, "KEEL-9", "b.txt"),
+        // Two different contents: one content added on both sides reads as one (tree.rs).
+        for (doc, n, assignee, alias, file, digit) in [
+            (&mut a, 2, 0x10, "KEEL-8", "a.txt", "a"),
+            (&mut b, 3, 0x11, "KEEL-9", "b.txt", "b"),
         ] {
             let mut edited = doc.get_node(node_id(3)).unwrap().unwrap();
             edited.assignees.insert(id::<PersonId>(assignee));
             edited.key_aliases.push(alias.parse().unwrap());
             edited.attachments.push(
                 AttachmentRef::new(
-                    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                    &digit.repeat(64),
                     file,
                     1,
                     "text/plain",
@@ -1110,7 +1111,7 @@ mod doc {
     }
 
     #[test]
-    fn a_malformed_row_is_a_read_error_never_a_skipped_row() {
+    fn a_malformed_row_is_left_out_of_listings_reported_and_an_error_when_asked_for() {
         let raw = loro::LoroDoc::new();
         let meta = raw.get_map("meta");
         meta.insert("schema_version", 1_i64).unwrap();
@@ -1135,9 +1136,21 @@ mod doc {
         let snapshot = raw.export(loro::ExportMode::Snapshot).unwrap();
 
         let doc = WorkspaceDoc::from_snapshot(&snapshot).unwrap();
-        assert!(doc.people().is_err());
+        assert_eq!(doc.people().unwrap(), []);
         assert!(doc.get_person(id(5)).is_err());
-        assert!(doc.nodes().is_err());
+        assert_eq!(doc.nodes().unwrap(), []);
+        let reported: Vec<(&str, String)> = doc
+            .unreadable()
+            .into_iter()
+            .map(|row| (row.entity, row.id))
+            .collect();
+        assert_eq!(
+            reported,
+            [
+                ("person", id::<PersonId>(5).to_string()),
+                ("node", format!("{}@{}", untitled.peer, untitled.counter)),
+            ]
+        );
         // Rows that are not there are not errors.
         assert_eq!(doc.get_person(id(6)).unwrap(), None);
         assert_eq!(doc.peers().unwrap(), []);

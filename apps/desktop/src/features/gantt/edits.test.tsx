@@ -11,9 +11,12 @@ import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
 import { execute } from "@/lib/core";
 import { refuse } from "@/test/mock-core";
+import { setViewport } from "@/test/viewport";
 import {
   addItem,
   barOf,
+  chartSettled,
+  DRAWN_WITHIN,
   failReads,
   NOW,
   resetKeys,
@@ -21,6 +24,7 @@ import {
   rowOf,
   seed,
   seedOutline,
+  untilDrawn,
   type Shell,
 } from "./test-support";
 
@@ -28,7 +32,7 @@ const DAY_PX = 72 / 7;
 
 beforeEach(async () => {
   resetKeys();
-  await page.viewport(1280, 800);
+  await setViewport(1280, 800);
   vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
   installMatchMedia(false);
   window.localStorage.clear();
@@ -62,7 +66,7 @@ function restoreNotifications() {
 
 async function ready(path = "/projects/p1/gantt") {
   const app = await renderApp(path);
-  await vi.waitFor(() => expect(rowIds()).toHaveLength(6));
+  await untilDrawn(() => expect(rowIds()).toHaveLength(6));
   return app;
 }
 
@@ -98,7 +102,8 @@ async function dragFrom(element: HTMLElement, grab: { x: number; y: number }, da
   } as never);
 }
 
-const dragBar = (id: string, days: number) => {
+const dragBar = async (id: string, days: number) => {
+  await chartSettled();
   const bar = barOf(id) as HTMLElement;
   const { width, height } = bar.getBoundingClientRect();
   return dragFrom(bar, { x: width / 2, y: height / 2 }, days);
@@ -110,21 +115,28 @@ const dragBar = (id: string, days: number) => {
  * the hover is tried again with the bar that is there, until its handle is in the document.
  */
 async function dragEnd(id: string, end: "left" | "right", days: number) {
-  const handle = await vi.waitFor(async () => {
-    const bar = barOf(id) as HTMLElement;
-    await userEvent.hover(bar);
-    const found = bar.querySelector<HTMLElement>(
-      `.gantt_task_drag[data-bind-property="${end === "left" ? "start_date" : "end_date"}"]`,
-    );
-    if (!found?.isConnected) throw new Error(`the ${end} handle of ${id} is not in the document`);
-    return found;
-  });
+  await chartSettled();
+  const handle = await vi.waitFor(
+    async () => {
+      const bar = barOf(id) as HTMLElement;
+      await userEvent.hover(bar);
+      // The chart may have been drawn again during a slow hover, which replaces the bar.
+      await chartSettled();
+      const found = bar.querySelector<HTMLElement>(
+        `.gantt_task_drag[data-bind-property="${end === "left" ? "start_date" : "end_date"}"]`,
+      );
+      if (!found?.isConnected) throw new Error(`the ${end} handle of ${id} is not in the document`);
+      return found;
+    },
+    { timeout: DRAWN_WITHIN },
+  );
   const { width, height } = handle.getBoundingClientRect();
   await dragFrom(handle, { x: width / 2, y: height / 2 }, days);
 }
 
 /** Drops the row `id` on the row `onto`: `at` is how far down that row, from 0 to 1 (the top quarter is before it, below 0.6 is after it, between is under it). */
 async function dragRow(id: string, onto: string, at: number) {
+  await chartSettled();
   const target = rowOf(onto) as HTMLElement;
   await userEvent.dragAndDrop(rowOf(id) as HTMLElement, target, {
     sourcePosition: { x: 90, y: 16 },
@@ -499,7 +511,7 @@ async function orphaned(ids: readonly string[]) {
     return answer;
   };
   await renderApp("/projects/p1/gantt");
-  await vi.waitFor(() => expect(rowIds()).toHaveLength(ids.length));
+  await untilDrawn(() => expect(rowIds()).toHaveLength(ids.length));
   return shell;
 }
 
@@ -633,7 +645,7 @@ describe("a row dropped", () => {
     seedOutline(shell);
     addItem(shell, { id: "t4", title: "Ship", parent: "e2", rank: "900" });
     await renderApp("/projects/p1/gantt");
-    await vi.waitFor(() => expect(rowIds()).toHaveLength(7));
+    await untilDrawn(() => expect(rowIds()).toHaveLength(7));
     expect(rowIds()).toEqual(["e2", "t4", "e1", "t1", "s1", "t2", "t3"]);
     const watched = watch(() => rowIds().join(" "));
     await dragRow("t3", "t4", 0.8);
@@ -655,7 +667,7 @@ describe("a row dropped", () => {
     addItem(shell, { id: "t5", title: "Ship", due: "2026-12-10", parent: "e1", rank: "950" });
     addItem(shell, { id: "t6", title: "Pack", due: "2026-12-12", parent: "e1", rank: "002" });
     await renderApp("/projects/p1/gantt");
-    await vi.waitFor(() => expect(rowIds()).toHaveLength(3));
+    await untilDrawn(() => expect(rowIds()).toHaveLength(3));
     expect(rowIds()).toEqual(["e1", "t5", "t6"]);
     const watched = watch(() => rowIds().join(" "));
     await dragRow("t5", "e1", 0.1);
@@ -819,6 +831,18 @@ describe("the keyboard", () => {
     await userEvent.keyboard(alt("ArrowRight"));
     await vi.waitFor(() => expect(announcer()).toBe("Design was not moved. invalid: item t1 is deleted"));
     expect(daysOf("t1")).toBe("2026-12-03..2026-12-10");
+  });
+
+  it("does not say that a key moved nothing when it cannot be told whether it did", async () => {
+    const { shell } = await outline();
+    shell.state.writeFails.set("core_execute:update_item", "unknown");
+    rowOf("t1")?.focus();
+    await userEvent.keyboard(alt("ArrowRight"));
+    await vi.waitFor(() =>
+      expect(announcer()).toContain("It is not known whether Design was moved. storage: "),
+    );
+    await expect.element(toast("It is not known whether the change was made")).toBeInTheDocument();
+    expect(toast("Could not reschedule KEEL-3").elements()).toHaveLength(0);
   });
 
   it("lists the keys under ? in the Gantt group", async () => {
@@ -1023,6 +1047,8 @@ describe("keys pressed without waiting for the answer to the one before", () => 
     await expect.element(retry()).toBeInTheDocument();
     const before = sent(shell).length;
     const rows = rowIds();
+    const notRefreshed = page.getByText("The timeline could not be refreshed", { exact: true });
+    await expect.element(notRefreshed).toBeInTheDocument();
     await drag();
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(sent(shell)).toHaveLength(before);
@@ -1032,7 +1058,8 @@ describe("keys pressed without waiting for the answer to the one before", () => 
 
     reads.off();
     await retry().click();
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    // A drag is picked up once the reads have been repeated.
+    await vi.waitFor(() => expect(notRefreshed.elements()).toHaveLength(0));
     await drag();
     await vi.waitFor(() => expect(sent(shell)).toHaveLength(before + 1));
   });

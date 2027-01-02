@@ -170,7 +170,9 @@ export function useCardKeys({
     }
     if (outcome.type === "busy") return;
     if (outcome.type === "moved") keys.announce(done);
-    else {
+    else if (outcome.type === "unknown") {
+      keys.announce(`It is not known whether ${name} was moved. ${outcome.message}`);
+    } else {
       keys.announce(`${name} was not moved. ${outcome.message ?? "The workspace is read-only."}`);
     }
     restoreFocus(id);

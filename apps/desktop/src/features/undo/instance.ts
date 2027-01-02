@@ -1,6 +1,13 @@
 import { toastManager } from "@/components/ui/toast";
 import type { Executed_Serialize } from "@/lib/bindings.gen";
-import { CoreError, replay, workspaceSwitchUnderWay } from "@/lib/core";
+import {
+  announceOutcomeUnknown,
+  CoreError,
+  isOutcomeUnknown,
+  replay,
+  workspaceSwitches,
+  workspaceSwitchUnderWay,
+} from "@/lib/core";
 import { type UndoDirection, UndoSession } from "./session";
 import { UndoStack } from "./stack";
 
@@ -17,13 +24,27 @@ export function onUndoReplayed(listener: (executed: Executed_Serialize) => void)
   };
 }
 
+/** `workspaceSwitches()` when the inverse of the run under way was sent; one run goes at a time. */
+let sentAt = 0;
+
 /**
  * An inverse that the shell refused because the app switched to another workspace after sending
  * it ran nothing, and says nothing about the workspace that is open now: its entry is dropped and
- * no failure is shown over that workspace.
+ * no failure is shown over that workspace. Nor is an unknown outcome announced that is answered
+ * after a switch.
  */
 function showFailure(direction: UndoDirection, error: unknown) {
   if (error instanceof CoreError && error.workspaceLeft) return;
+  if (isOutcomeUnknown(error)) {
+    if (workspaceSwitches() !== sentAt) return;
+    announceOutcomeUnknown(
+      error,
+      direction === "undo"
+        ? "It is not known whether the change was undone"
+        : "It is not known whether the change was redone",
+    );
+    return;
+  }
   toastManager.add({
     type: "error",
     title: direction === "undo" ? "Could not undo" : "Could not redo",
@@ -53,7 +74,10 @@ function showWait(direction: UndoDirection): () => void {
 /** The undo and redo stacks of the app session, and what runs them. */
 export const undoStack = new UndoStack();
 export const undoSession = new UndoSession(undoStack, {
-  replay,
+  replay: (command) => {
+    sentAt = workspaceSwitches();
+    return replay(command);
+  },
   failed: showFailure,
   replayed: (executed) => replayedListener?.(executed),
   switching: workspaceSwitchUnderWay,

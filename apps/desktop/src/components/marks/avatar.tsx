@@ -6,7 +6,7 @@ export const MAX_AVATARS = 3;
 
 export type AvatarSize = "default" | "large";
 
-/** 20 px in rows and cards, 24 px in the detail panel. */
+/** `default` is 20 px, used in rows, cards and chips; no surface of the app uses `large`, 24 px. */
 const SIZES: Record<AvatarSize, string> = {
   default: "[--avatar-size:--spacing(5)]",
   large: "[--avatar-size:--spacing(6)]",

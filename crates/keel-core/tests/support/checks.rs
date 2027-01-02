@@ -766,6 +766,14 @@ pub fn invariants(cores: &[&Core]) -> Result<(), String> {
                 ));
             }
         }
+        let skipped = core
+            .unreadable_rows()
+            .map_err(|e| format!("[invariants] replica {at}: {e:?}"))?;
+        if !skipped.is_empty() {
+            return Err(format!(
+                "[invariants] replica {at} leaves out what Keel's own commands wrote: {skipped:?}"
+            ));
+        }
         let found = core
             .check_invariants()
             .map_err(|e| format!("[invariants] replica {at}: {e:?}"))?;
@@ -867,6 +875,41 @@ pub fn has_dependency_cycle(core: &Core) -> bool {
         Ok(QueryResult::Markers(found))
             if found.iter().any(|marker| matches!(marker, keel_core::Marker::DependencyCycle { .. }))
     )
+}
+
+/// Every node reads each content once (ARCHITECTURE.md section 4.1). Returns whether the document
+/// of `core` stores one content twice on some node.
+pub fn attachments(core: &Core) -> Result<bool, String> {
+    for node in world(core).everything() {
+        let mut seen = BTreeSet::new();
+        if !node
+            .attachments
+            .iter()
+            .all(|held| seen.insert(&held.sha256))
+        {
+            return Err(format!(
+                "[attachments] {} reads one content twice: {:?}",
+                node.key, node.attachments
+            ));
+        }
+    }
+    let export = core.canonical_export().map_err(|e| format!("{e:?}"))?;
+    Ok(stores_a_content_twice(&export))
+}
+
+fn stores_a_content_twice(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(map) => map.iter().any(|(key, inner)| {
+            let repeated = key == "attachments"
+                && inner.as_array().is_some_and(|list| {
+                    let mut seen = BTreeSet::new();
+                    !list.iter().all(|held| seen.insert(held["sha256"].as_str()))
+                });
+            repeated || stores_a_content_twice(inner)
+        }),
+        serde_json::Value::Array(list) => list.iter().any(stores_a_content_twice),
+        _ => false,
+    }
 }
 
 /// What a state of the document that only a merge makes looks like to the readers: whether

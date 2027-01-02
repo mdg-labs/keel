@@ -3,8 +3,11 @@ import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
+import type { ItemDetail_Serialize } from "@/lib/bindings.gen";
 import { installMatchMedia } from "@/test/match-media";
 import { field, PERSON } from "@/test/mock-core";
+import { renderWithCore } from "@/test/render-core";
+import { ChildrenSection } from "./children";
 import { openPanel, REFUSALS, seed } from "./test-harness";
 
 /** The keys of the child items shown, in order. */
@@ -37,10 +40,16 @@ describe("the children of an item", () => {
     await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue("Second task");
   });
 
-  it("shows the empty state for an item without children", async () => {
-    seed();
+  it("shows the header and its add action alone for an item without children", async () => {
+    const core = seed();
     await openPanel("t2");
-    await expect.element(page.getByText("No child items", { exact: true })).toBeInTheDocument();
+    const section = () => document.querySelector("[data-slot=item-detail-hierarchy]") as HTMLElement;
+    await expect.poll(() => core.queriesOf("list_children").length).toBeGreaterThan(0);
+    await expect.element(page.getByRole("button", { name: "Add child" })).toBeVisible();
+    await expect.poll(() => section().querySelector("[role=status]")).toBeNull();
+    await expect.poll(() => section().textContent).toBe("Sub-items");
+    expect(section().querySelector("[data-slot=panel-section]")!.children).toHaveLength(1);
+    expect(section().getBoundingClientRect().height).toBe(28);
   });
 
   it("shows a loading state while the children are read", async () => {
@@ -67,6 +76,38 @@ describe("the sub-items section", () => {
   const rect = (element: Element) => element.getBoundingClientRect();
   const section = () => document.querySelector("[data-slot=item-detail-hierarchy]") as HTMLElement;
 
+  it("says how many sub-items are done, also when none is", async () => {
+    const core = seed();
+    core.state.workflows[0]!.statuses.push({
+      id: "s-done",
+      name: "Done",
+      category: "done",
+      color: "#22c55e",
+      rank: "9",
+      tombstone: null,
+    });
+    await openPanel("e1");
+    await expect.poll(children).toEqual(["KEEL-3", "KEEL-4", "KEEL-5"]);
+    const count = () => section().querySelector("[data-slot=panel-section-header] [data-slot=count]")?.textContent;
+    await expect.poll(count).toBe("0 of 3 done");
+    core.state.items.find((item) => item.id === "t2")!.status = "s-done";
+    await core.emitChange([{ type: "item", id: "t2" }]);
+    await expect.poll(count).toBe("1 of 3 done");
+  });
+
+  it("counts nothing as done before the workflow is read", async () => {
+    const core = seed();
+    core.state.gates.set("list_workflows", new Promise<void>(() => {}));
+    await renderWithCore(
+      <ChildrenSection
+        detail={{ node: core.state.items.find((item) => item.id === "e1")!, project: "p1" } as ItemDetail_Serialize}
+        onOpenItem={() => {}}
+      />,
+    );
+    await expect.element(page.getByRole("button", { name: /^Task KEEL-4/ })).toBeInTheDocument();
+    expect(document.querySelector("[data-slot=count]")).toBeNull();
+  });
+
   it("starts with a 28 px header: the name in weight 600, the count and the add action", async () => {
     seed();
     await openPanel("e1");
@@ -77,7 +118,7 @@ describe("the sub-items section", () => {
     await expect.element(heading).toBeVisible();
     expect(getComputedStyle(heading.element()).fontWeight).toBe("600");
     expect(getComputedStyle(heading.element()).fontSize).toBe("13px");
-    expect(header.querySelector("[data-slot=count]")?.textContent).toBe("3");
+    await expect.poll(() => header.querySelector("[data-slot=count]")?.textContent).toBe("0 of 3 done");
     const add = page.getByRole("button", { name: "Add child" });
     expect(rect(add.element()).height).toBe(28);
     await add.hover();
@@ -114,17 +155,6 @@ describe("the sub-items section", () => {
     await expect.element(page.getByText("Move down", { exact: true })).toBeVisible();
   });
 
-  it("shows the empty state as one muted line, not a boxed state", async () => {
-    seed();
-    await openPanel("t2");
-    const line = page.getByText("No child items", { exact: true });
-    await expect.element(line).toBeInTheDocument();
-    expect(document.querySelector("[data-slot=empty-state], [data-slot=empty]")).toBeNull();
-    expect(getComputedStyle(line.element()).color).not.toBe(
-      getComputedStyle(page.getByRole("textbox", { name: "Title" }).element()).color,
-    );
-    await expect.element(page.getByRole("button", { name: "Add child" })).toBeVisible();
-  });
 });
 
 describe("moving a child", () => {
@@ -224,7 +254,7 @@ describe("adding a child", () => {
   it("offers no child to a subtask", async () => {
     seed();
     await openPanel("s1");
-    await expect.element(page.getByText("No child items", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("heading", { name: "Sub-items" })).toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: "Add child" })).not.toBeInTheDocument();
   });
 

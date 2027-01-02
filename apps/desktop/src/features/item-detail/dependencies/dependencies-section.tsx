@@ -135,7 +135,7 @@ function Group({
         {GROUP_NAMES[side]}
         <Count>{entries.length}</Count>
       </h4>
-      {entries.length === 0 ? <p className="px-2 py-1 text-muted-foreground text-ui">None</p> : children}
+      {children}
     </div>
   );
 }
@@ -146,7 +146,7 @@ type Refocus = { gone: DependencyId; next: DependencyId | null };
 /**
  * The finish-to-start dependencies of an epic, a task or a subtask, as two groups of rows under a
  * "Dependencies" section header: what the item depends on, and what it blocks, each with the other
- * item's status mark, key and title. A violated dependency (the successor starts on or before the
+ * item's status mark, key and title. A group is shown only when it holds something. A violated dependency (the successor starts on or before the
  * day the predecessor is due) carries a warning icon in `--destructive` with the reason in a
  * tooltip. A row opens its item; the remove action of a row, or Delete on a focused row, runs
  * `RemoveDependency` and the toast offers Undo; the header's add action opens a picker for the
@@ -216,9 +216,7 @@ export function ItemDependencies({
         </div>
       </Delayed>
     );
-  } else if (all.length === 0) {
-    body = <p className="px-2 py-1 text-muted-foreground text-ui">No dependencies</p>;
-  } else {
+  } else if (all.length > 0) {
     const rows = (entries: readonly DependencyEntry[]) => (
       <ul className="flex flex-col divide-y">
         {entries.map((entry) => (
@@ -235,12 +233,16 @@ export function ItemDependencies({
     );
     body = (
       <div className="flex flex-col gap-2">
-        <Group entries={dependsOn} side="depends_on">
-          {rows(dependsOn)}
-        </Group>
-        <Group entries={blocks} side="blocks">
-          {rows(blocks)}
-        </Group>
+        {dependsOn.length > 0 ? (
+          <Group entries={dependsOn} side="depends_on">
+            {rows(dependsOn)}
+          </Group>
+        ) : null}
+        {blocks.length > 0 ? (
+          <Group entries={blocks} side="blocks">
+            {rows(blocks)}
+          </Group>
+        ) : null}
       </div>
     );
   }

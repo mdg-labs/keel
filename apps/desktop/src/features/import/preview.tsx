@@ -1,8 +1,9 @@
 // What the dialog shows of a plan: the problems and the first rows. Every text comes from the
 // file, so it is drawn as text and cut or wrapped to the dialog's width.
 import { CircleAlertIcon } from "lucide-react";
-import { useId } from "react";
+import { type ReactNode, useId } from "react";
 import { GROUP_LABEL } from "@/components/form-field";
+import { PriorityMark } from "@/components/marks";
 import {
   Table,
   TableBody,
@@ -11,11 +12,15 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { PRIORITY_LABELS } from "@/features/filters/describe";
 import type {
+  CsvFault,
   CsvImportColumn_Serialize,
   CsvImportPreview_Serialize,
   CsvPreviewRow_Serialize,
+  CsvProblem_Serialize,
   NodeKind,
+  Priority,
 } from "@/lib/bindings.gen";
 
 const KINDS: Record<NodeKind, string> = {
@@ -26,6 +31,20 @@ const KINDS: Record<NodeKind, string> = {
 };
 
 const SCROLLER = "overflow-auto rounded-card border outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+/**
+ * How the dialog's choice of a target for each column puts a fault right. It maps columns by their
+ * place to one field each, so the faults of a mapping by name cannot come up in it.
+ */
+const REMEDIES: Partial<Record<CsvFault, string>> = {
+  no_title: "choose Title for a column under Columns",
+  title_ignored: "choose Title for it or for another column under Columns",
+};
+
+function reasonText({ reason, fault }: CsvProblem_Serialize): string {
+  const remedy = fault ? REMEDIES[fault] : undefined;
+  return remedy ? `${reason}; ${remedy}` : reason;
+}
 
 export function Problems({ preview }: { preview: CsvImportPreview_Serialize }) {
   const heading = useId();
@@ -56,7 +75,7 @@ export function Problems({ preview }: { preview: CsvImportPreview_Serialize }) {
                   {problem.column ?? "—"}
                 </TableCell>
                 <TableCell className="wrap-anywhere whitespace-normal py-1.5 align-top leading-4">
-                  {problem.reason}
+                  {reasonText(problem)}
                 </TableCell>
               </TableRow>
             ))}
@@ -72,7 +91,19 @@ export function Problems({ preview }: { preview: CsvImportPreview_Serialize }) {
   );
 }
 
-function cellOf({ values }: CsvPreviewRow_Serialize, column: CsvImportColumn_Serialize): string {
+function PriorityValue({ priority }: { priority: Priority }) {
+  return (
+    <span className="flex items-center gap-1.5">
+      {/* The name beside the mark says the level, so it is not read twice. */}
+      <span aria-hidden="true" className="inline-flex shrink-0">
+        <PriorityMark priority={priority} />
+      </span>
+      {PRIORITY_LABELS[priority]}
+    </span>
+  );
+}
+
+function cellOf({ values }: CsvPreviewRow_Serialize, column: CsvImportColumn_Serialize): ReactNode {
   if (column.kind === "field") {
     return values.fields.find((field) => field.field === column.field)?.value ?? "";
   }
@@ -86,6 +117,8 @@ function cellOf({ values }: CsvPreviewRow_Serialize, column: CsvImportColumn_Ser
       return values.parent.type === "row" ? `Row ${values.parent.row}` : values.parent.key;
     case "status":
       return values.status ?? "";
+    case "priority":
+      return values.priority ? <PriorityValue priority={values.priority} /> : "";
     case "assignees":
       return values.assignees.join("; ");
     case "start":

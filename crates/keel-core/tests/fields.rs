@@ -7,14 +7,19 @@
 mod common;
 
 mod fields {
-    use std::path::PathBuf;
+    use std::fs;
+    use std::path::{Path, PathBuf};
 
-    use keel_core::{ChangedEntity, Command, DroppedValue};
+    use keel_core::{
+        ChangedEntity, Command, DroppedValue, HistoryEntity, NamedRef, Page, view_history,
+    };
     use keel_core::{
         Completeness, Core, Executed, FieldDef, FieldError, FieldId, FieldRead, FieldType,
         FieldValue, KeelError, MAX_TEXT_CHARS, Node, NodeId, NodeKind, OptionId, PersonId,
         PersonKind, Query, QueryResult, ValidationError, ValueDropReason, completeness, read_value,
     };
+    use keel_domain::{FixedClock, SeededIdSource, Timestamp};
+    use keel_store::Store;
     use serde_json::{Value, json};
 
     use crate::common::{
@@ -1492,6 +1497,292 @@ mod fields {
                 ..
             }
         ));
+    }
+
+    /// Two replicas of one workspace with the project `KEEL` and these fields, none enabled but
+    /// those `enable_first` picks. Nothing is exchanged yet. The second one's commands are run
+    /// as person 2.
+    fn replicas(
+        names: &[&str],
+        enable_first: &[usize],
+    ) -> (TempDir, Core, Core, NodeId, Vec<FieldId>) {
+        let (tmp, dir, mut base, keel) = world();
+        let fields: Vec<FieldId> = names
+            .iter()
+            .map(|name| create_field(&mut base, name, FieldType::Text, &[]))
+            .collect();
+        for &at in enable_first {
+            enable(&mut base, fields[at], keel);
+        }
+        drop(base);
+        let second = tmp.path("replica-b");
+        copy_dir(&dir, &second);
+        // Two persons, so that the copy does not write under the peer ID of the original.
+        let a = Core::open(&dir, config(1, 300)).unwrap();
+        let b = Core::open(&second, config(2, 400)).unwrap();
+        (tmp, a, b, keel, fields)
+    }
+
+    /// Gives each replica what the other holds and it lacks, and holds them to one document.
+    fn exchange(a: &mut Core, b: &mut Core) {
+        let for_a = b.export_updates_since(&a.version().unwrap()).unwrap();
+        let for_b = a.export_updates_since(&b.version().unwrap()).unwrap();
+        a.import_updates(&for_a).unwrap();
+        b.import_updates(&for_b).unwrap();
+        assert_eq!(a.canonical_export().unwrap(), b.canonical_export().unwrap());
+    }
+
+    fn enabled_of(core: &Core, project_id: NodeId) -> Vec<FieldId> {
+        project(core, project_id).unwrap().enabled_fields
+    }
+
+    /// Runs `command` on the second replica.
+    fn run_second(core: &mut Core, command: Command) -> Executed {
+        core.execute(&author(2), command).unwrap()
+    }
+
+    fn enabling(field: FieldId, project: NodeId) -> Command {
+        Command::EnableFieldForProject { field, project }
+    }
+
+    fn disabling(field: FieldId, project: NodeId) -> Command {
+        Command::DisableFieldForProject { field, project }
+    }
+
+    #[test]
+    fn two_replicas_that_each_enable_a_field_keep_both() {
+        // With no field enabled before, and with one.
+        for enabled_before in [&[][..], &[2][..]] {
+            let (_tmp, mut a, mut b, keel, fields) =
+                replicas(&["Size", "Colour", "Note"], enabled_before);
+            enable(&mut a, fields[0], keel);
+            run_second(&mut b, enabling(fields[1], keel));
+            exchange(&mut a, &mut b);
+
+            for core in [&a, &b] {
+                let held = enabled_of(core, keel);
+                assert!(held.contains(&fields[0]), "Size is gone: {held:?}");
+                assert!(held.contains(&fields[1]), "Colour is gone: {held:?}");
+                assert_eq!(held.len(), 2 + enabled_before.len(), "{held:?}");
+                assert_eq!(field_ids(core, keel, false).len(), held.len());
+            }
+        }
+    }
+
+    #[test]
+    fn disabling_and_enabling_on_two_replicas_at_once_keeps_every_change() {
+        // Two different fields disabled.
+        let (_tmp, mut a, mut b, keel, fields) = replicas(&["Size", "Colour", "Note"], &[0, 1, 2]);
+        run(&mut a, disabling(fields[0], keel));
+        run_second(&mut b, disabling(fields[1], keel));
+        exchange(&mut a, &mut b);
+        assert_eq!(enabled_of(&a, keel), [fields[2]]);
+        assert_eq!(enabled_of(&b, keel), [fields[2]]);
+
+        // One field, disabled on one replica while the other enables it: the other finds it
+        // enabled and writes nothing, so it is disabled. And the other way round.
+        let (_tmp, mut a, mut b, keel, fields) = replicas(&["Size", "Colour"], &[0]);
+        run(&mut a, disabling(fields[0], keel));
+        assert_eq!(run_second(&mut b, enabling(fields[0], keel)).change, None);
+        assert_eq!(run(&mut a, disabling(fields[1], keel)).change, None);
+        run_second(&mut b, enabling(fields[1], keel));
+        exchange(&mut a, &mut b);
+        assert_eq!(enabled_of(&a, keel), [fields[1]]);
+        assert_eq!(enabled_of(&b, keel), [fields[1]]);
+    }
+
+    /// Runs `command` and returns it with the fields its history entry says were enabled
+    /// (`true`) and disabled (`false`) for the project.
+    fn told(
+        core: &mut Core,
+        project: NodeId,
+        command: Command,
+    ) -> (Executed, Vec<(FieldId, bool)>) {
+        let done = run(core, command);
+        let QueryResult::History(page) = core
+            .query(&Query::History {
+                entity: HistoryEntity::Node(project),
+                page: Page::default(),
+            })
+            .unwrap()
+        else {
+            panic!("not a history page");
+        };
+        let mut fields: Vec<(FieldId, bool)> = page
+            .entries
+            .iter()
+            .filter(|entry| entry.command_id == done.command_id)
+            .flat_map(|entry| &entry.changes)
+            .filter(|change| change.field.starts_with("field_ids"))
+            .map(|change| {
+                let field = change.field.strip_prefix("field_ids.").expect("one field");
+                let enabled = change.new == json!(true);
+                let was = if enabled { Value::Null } else { json!(true) };
+                assert_eq!(change.old, was, "{change:?}");
+                (field.parse().unwrap(), enabled)
+            })
+            .collect();
+        fields.sort_unstable();
+        (done, fields)
+    }
+
+    /// Runs `command`, its undo and the redo, and holds what history says of each to `expected`,
+    /// the undo saying the reverse of it.
+    fn told_undone_and_redone(
+        core: &mut Core,
+        project: NodeId,
+        command: Command,
+        expected: &[(FieldId, bool)],
+    ) {
+        let reverse: Vec<(FieldId, bool)> = expected
+            .iter()
+            .map(|(field, enabled)| (*field, !enabled))
+            .collect();
+        let (done, fields) = told(core, project, command);
+        assert_eq!(fields, expected, "the command");
+        let (undone, fields) = told(core, project, done.inverse.expect("an undo"));
+        assert_eq!(fields, reverse, "its undo");
+        let (_, fields) = told(core, project, undone.inverse.expect("a redo"));
+        assert_eq!(fields, expected, "the redo");
+    }
+
+    fn batch(commands: Vec<Command>) -> Command {
+        Command::Batch { commands }
+    }
+
+    #[test]
+    fn history_tells_only_the_fields_a_batch_left_enabled_or_disabled() {
+        let (_tmp, _dir, mut core, keel) = world();
+        let [size, colour, weight, note] = ["Size", "Colour", "Weight", "Note"]
+            .map(|name| create_field(&mut core, name, FieldType::Text, &[]));
+
+        let there_and_back = batch(vec![enabling(size, keel), disabling(size, keel)]);
+        told_undone_and_redone(&mut core, keel, there_and_back, &[]);
+        let three_steps = batch(vec![
+            enabling(colour, keel),
+            disabling(colour, keel),
+            enabling(colour, keel),
+        ]);
+        told_undone_and_redone(&mut core, keel, three_steps, &[(colour, true)]);
+        let two_and_one_back = batch(vec![
+            enabling(weight, keel),
+            enabling(note, keel),
+            disabling(weight, keel),
+        ]);
+        assert_eq!(told(&mut core, keel, two_and_one_back).1, [(note, true)]);
+    }
+
+    /// A workspace at schema version 5, opened and so migrated, with its project `KEEL` and the
+    /// fields `Size`, `Colour` and `Note`: the committed fixture lists `Note` and then `Size`
+    /// for the project and defines `Colour` without listing it.
+    fn version_5_world(tmp: &TempDir) -> (Core, NodeId, [FieldId; 3]) {
+        let dir = tmp.path("ws");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../keel-store/tests/fixtures/schema-v5.bin");
+        let numbered = |n: u32| format!("01900000-0000-7000-8000-{n:012x}");
+        Store::create(
+            &dir,
+            numbered(1).parse().unwrap(),
+            &SeededIdSource::new(7),
+            &FixedClock::new(Timestamp::from_millis(1_770_000_000_000)),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("doc").join("snapshot-1.bin"),
+            fs::read(fixture).unwrap(),
+        )
+        .unwrap();
+        let fields = [0x30, 0x31, 0x32].map(|n| numbered(n).parse().unwrap());
+
+        let core = Core::open(&dir, config(1, 500)).unwrap();
+        let keel = project_id(&core, "KEEL");
+        (core, keel, fields)
+    }
+
+    /// The fields the list of a version 5 workspace names have no entry yet.
+    #[test]
+    fn history_judges_a_field_without_an_entry_by_the_list() {
+        let tmp = TempDir::new();
+        let (mut core, keel, [size, _, note]) = version_5_world(&tmp);
+        // Disabled and enabled again: `Size` stays where it was, `Note` moves behind it, and
+        // both get their first entry without a change of what is enabled. `Note` was not the
+        // last one, so there is no undo of its batch.
+        let again = |field| batch(vec![disabling(field, keel), enabling(field, keel)]);
+        told_undone_and_redone(&mut core, keel, again(size), &[]);
+        assert_eq!(told(&mut core, keel, again(note)).1, []);
+        assert_eq!(enabled_of(&core, keel), [size, note]);
+
+        let tmp = TempDir::new();
+        let (mut core, keel, [size, colour, _]) = version_5_world(&tmp);
+        told_undone_and_redone(&mut core, keel, disabling(size, keel), &[(size, false)]);
+        told_undone_and_redone(&mut core, keel, enabling(colour, keel), &[(colour, true)]);
+    }
+
+    #[test]
+    fn a_version_5_workspace_keeps_its_enabled_fields_and_history_names_each_change() {
+        let tmp = TempDir::new();
+        let (mut core, keel, [size, colour, note]) = version_5_world(&tmp);
+        assert_eq!(enabled_of(&core, keel), [note, size]);
+        assert_eq!(field_ids(&core, keel, false), [note, size]);
+        run(&mut core, enabling(colour, keel));
+        assert_eq!(enabled_of(&core, keel), [note, size, colour]);
+        run(&mut core, disabling(size, keel));
+        assert_eq!(enabled_of(&core, keel), [note, colour]);
+
+        let QueryResult::History(mut page) = core
+            .query(&Query::History {
+                entity: HistoryEntity::Node(keel),
+                page: Page::default(),
+            })
+            .unwrap()
+        else {
+            panic!("not a history page");
+        };
+        // The fixture's own commits can carry later times than this run's clock.
+        page.entries
+            .retain(|entry| entry.command.ends_with("_field_for_project"));
+        let changes: Vec<(&str, String, &Value, &Value)> = page
+            .entries
+            .iter()
+            .flat_map(|entry| {
+                entry.changes.iter().map(|change| {
+                    (
+                        entry.command.as_str(),
+                        change.field.clone(),
+                        &change.old,
+                        &change.new,
+                    )
+                })
+            })
+            .collect();
+        let (yes, no) = (json!(true), Value::Null);
+        assert_eq!(
+            changes,
+            [
+                (
+                    "disable_field_for_project",
+                    format!("field_ids.{size}"),
+                    &yes,
+                    &no
+                ),
+                (
+                    "enable_field_for_project",
+                    format!("field_ids.{colour}"),
+                    &no,
+                    &yes
+                ),
+            ]
+        );
+        let named: Vec<String> = view_history(&core, &page)
+            .unwrap()
+            .entries
+            .iter()
+            .map(|entry| match &entry.changes[0].subject {
+                Some(NamedRef::Field(field)) => field.name.clone().unwrap(),
+                other => panic!("not a field: {other:?}"),
+            })
+            .collect();
+        assert_eq!(named, ["Size", "Colour"]);
     }
 
     #[test]

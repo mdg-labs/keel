@@ -15,6 +15,7 @@ import {
 import { Form } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import type { StatusCategory, Status_Serialize, WorkflowId } from "@/lib/bindings.gen";
+import { isOutcomeUnknown } from "@/lib/core";
 import { useCoreCommand } from "@/lib/use-core";
 import { CategorySelect, ColorSelect } from "./status-controls";
 import { refusalOf, STATUS_COLORS } from "./workflow-data";
@@ -66,6 +67,12 @@ export function StatusDialog({
       );
       onClose();
     } catch (failure) {
+      // An added status may be there, so the form does not offer it again (`execute` says why).
+      // A rename sent again leaves the same name.
+      if (!renaming && isOutcomeUnknown(failure)) {
+        onClose();
+        return;
+      }
       setError(refusalOf(failure));
     }
   }

@@ -1,5 +1,5 @@
 import { emit } from "@tauri-apps/api/event";
-import { mockIPC } from "@tauri-apps/api/mocks";
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type {
   ChangedEntity,
   ColumnKey,
@@ -165,6 +165,7 @@ const CSV_TARGETS = [
   "type",
   "parent",
   "status",
+  "priority",
   "assignees",
   "start",
   "due",
@@ -210,8 +211,8 @@ function planCsv(
 ) {
   const fold = (text: string) => text.trim().toLowerCase();
   const problems: CsvProblem_Serialize[] = [];
-  const headerProblem = (column: string | null, reason: string) =>
-    problems.push({ row: 1, column, reason });
+  const headerProblem = (column: string | null, reason: string, fault?: CsvProblem_Serialize["fault"]) =>
+    problems.push({ row: 1, column, reason, fault });
   const targetOf = (text: string) => {
     if (CSV_TARGETS.includes(fold(text))) return fold(text);
     const wanted = fold(text.replace(/^field:/i, ""));
@@ -248,7 +249,11 @@ function planCsv(
     named.add(read);
   });
   if (!targets.includes("title")) {
-    headerProblem(null, 'no column is the title; name one with --map "<column>=title"');
+    const leftOut = file.header.find(
+      (name, position) => ignored.has(position) && fold(name) === "title",
+    );
+    if (leftOut === undefined) headerProblem(null, "no column is the title", "no_title");
+    else headerProblem(leftOut, "the import needs a title and this column is ignored", "title_ignored");
   }
 
   const rows = file.rows.map((cells, index) => {
@@ -258,6 +263,7 @@ function planCsv(
       title: "",
       parent: null,
       status: null,
+      priority: null,
       assignees: [],
       start_date: null,
       due_date: null,
@@ -280,6 +286,11 @@ function planCsv(
         const status = statuses.find((one) => fold(one.name) === fold(cell));
         if (status) row.status = status.name;
         else problem(`no status of the project's workflow is named "${cell}"`);
+      } else if (target === "priority" && cell.trim() !== "") {
+        const priority = fold(cell);
+        if (priority === "low" || priority === "medium" || priority === "high" || priority === "urgent") {
+          row.priority = priority;
+        } else problem(`"${cell.trim()}" is not low, medium, high or urgent`);
       } else if ((target === "start" || target === "due") && cell.trim() !== "") {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(cell)) problem(`"${cell}" is not a date YYYY-MM-DD`);
         else if (target === "start") row.start_date = cell;
@@ -535,7 +546,9 @@ const COMMAND_FIELDS: {
     | "delete_view"
     | "restore_view"
     | "add_dependency"
-    | "remove_dependency"]: Variant<Command_Serialize, T>;
+    | "remove_dependency"
+    | "add_attachment"
+    | "remove_attachment"]: Variant<Command_Serialize, T>;
 } = {
   rename_workspace: { type: true, name: true },
   create_project: { type: true, name: true, key_prefix: true, workflow: true },
@@ -625,6 +638,8 @@ const COMMAND_FIELDS: {
   restore_view: { type: true, id: true },
   add_dependency: { type: true, from: true, to: true },
   remove_dependency: { type: true, from: true, to: true },
+  add_attachment: { type: true, node: true, sha256: true, file_name: true, media_type: true },
+  remove_attachment: { type: true, node: true, sha256: true },
 };
 
 /** The queries the mock reads; a variant that is not here is one it does not answer. */
@@ -729,6 +744,8 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     restore_view: ["id"],
     add_dependency: ["from", "to"],
     remove_dependency: ["from", "to"],
+    add_attachment: ["node", "sha256", "file_name", "media_type"],
+    remove_attachment: ["node", "sha256"],
   },
   query: {
     list_projects: [],
@@ -1097,8 +1114,42 @@ function executed(
   };
 }
 
-/** The commands that write a file of the workspace the call names. */
-const WRITES_FILE = new Set(["export_json", "export_csv", "workspace_backup"]);
+/** How a call of `writeFails` answers after it has written. */
+export type WriteFailure = "recovered" | "unknown" | "unknown_closed";
+
+/** What a write of the mock says failed. */
+export const WRITE_FAILURE = "0.seg: an injected failure";
+
+/** The file commands of the shell, which have to name the workspace they are meant for. */
+const NAMES_WORKSPACE = new Set([
+  "export_json",
+  "export_csv",
+  "workspace_backup",
+  "attachment_add",
+  "attachment_open",
+  "attachment_save",
+  "attachment_missing",
+]);
+
+/** The endings `attachment_open` hands to the system (design guide 6.5). */
+const OPENED_TYPES = new Set(
+  (
+    "csv docx json log md odp ods odt pdf pptx rtf tsv txt xlsx " +
+    "bmp gif heic jpeg jpg png tif tiff webp " +
+    "flac m4a mp3 ogg wav avi m4v mkv mov mp4 webm 7z zip"
+  ).split(" "),
+);
+
+/** The largest file the core attaches (`MAX_ATTACHMENT_BYTES`). */
+export const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024;
+
+/** A stand-in for the SHA-256 of a file's content: 64 hex digits that differ with `text`. */
+export function contentHash(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  return Array.from({ length: 32 }, (_, at) =>
+    bytes.reduce((sum, byte, index) => (sum * 31 + byte + at + index) % 256, at).toString(16).padStart(2, "0"),
+  ).join("");
+}
 
 /**
  * Installs `mockIPC` with an in-memory stand-in for the shell: `core_query` and `core_execute`
@@ -1106,9 +1157,13 @@ const WRITES_FILE = new Set(["export_json", "export_csv", "workspace_backup"]);
  * with the entities it wrote, as the shell does. Install it after `clearMocks()` of the previous
  * test and before rendering. With `readOnly` the workspace is read-only as the shell's is when a
  * newer Keel wrote it: `workspace_info` says so and every `core_execute` is refused as `read_only`.
+ * `damagedSnapshot`, given with `readOnly`, is the notice `workspace_info` carries for a workspace
+ * opened past a damaged snapshot.
  */
-export function installMockCore(options: { readOnly?: boolean } = {}) {
+export function installMockCore(options: { readOnly?: boolean; damagedSnapshot?: string } = {}) {
   resetWorkspaceReadOnly();
+  // The detail panel listens for dropped files, which the webview API reads its own label for.
+  mockWindows("main");
   const calls: Call[] = [];
   let version = 0;
   const state = {
@@ -1167,6 +1222,11 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
      * done nothing yet.
      */
     queued: new Map<string, Promise<void>>(),
+    /**
+     * A call waits here after it has done its work and sent its events, and before it answers,
+     * keyed like `failNext`: what it changed can be read while its answer is still on the way.
+     */
+    lateAnswers: new Map<string, Promise<void>>(),
     /** The answer of the next `list_projects` of another kind, once. */
     wrongAnswer: null as QueryResult_Serialize | null,
     /**
@@ -1192,14 +1252,24 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         problem: null,
       },
     ] as WorkspaceSummary_Serialize[],
+    /**
+     * The files `attachment_add` reads, by path. A path that is not listed is a file of 1,200 bytes
+     * whose content is its name.
+     */
+    files: new Map<string, { size: number; content: string }>(),
+    /** The hashes of contents the attachment store no longer holds. */
+    missingContent: new Set<string>(),
     /** The ID of the workspace that is open: `workspace_info` and `workspace_current` answer for it. */
     openWorkspaceId: "w1",
     /** The synced folder `data_dir_hazard` reports, or `null` for none. */
     dataDirHazard: null as SyncedFolder | null,
     /** The file the save dialog answers with, or `null` for a dialog that is closed without one. */
     savePath: "D:\\Backups\\home.keelbackup" as string | null,
-    /** The file the open dialog answers with, or `null` for a dialog that is closed without one. */
-    openPath: "D:\\Backups\\home.keelbackup" as string | null,
+    /**
+     * The file the open dialog answers with, the files for a dialog that takes several, or `null`
+     * for a dialog that is closed without one.
+     */
+    openPath: "D:\\Backups\\home.keelbackup" as string | string[] | null,
     /** The folder `backups_folder` answers with, or `null` while Keel has written no backup. */
     backupsFolder: null as string | null,
     /** What `workspace_backup` reports beside the path, where it is not a plain backup. */
@@ -1217,6 +1287,14 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
      * when the workspace read again holds them, `unknown` when that cannot be told.
      */
     importWriteFails: null as "recovered" | "unknown" | null,
+    /**
+     * The write of the next call, keyed like `failNext`, does its work and then reports that it
+     * failed, as the shell answers it: `recovered` with what was executed, `unknown` when it
+     * cannot be told whether it was written, `unknown_closed` when that closed the workspace as
+     * well. For the calls that write: `core_execute`, `attachment_add` and, for `unknown_closed`
+     * only, `import_csv_apply` (`importWriteFails` has its other two).
+     */
+    writeFails: new Map<string, WriteFailure>(),
   };
 
   /**
@@ -1266,6 +1344,19 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
 
   const openWorkspace = () =>
     state.workspaces.find((workspace) => workspace.id === state.openWorkspaceId) as WorkspaceSummary_Serialize;
+
+  /** A workspace as the shell lists one: `damagedSnapshot` is the notice of the first one, `w1`. */
+  const listed = (workspace: WorkspaceSummary_Serialize): WorkspaceSummary_Serialize =>
+    options.damagedSnapshot && workspace.id === "w1"
+      ? { ...workspace, read_only: true, damaged_snapshot: options.damagedSnapshot }
+      : workspace;
+
+  /** What `workspace_info` gives for the open workspace, and `workspace_open` for the one it opens. */
+  const infoOf = (id: string, workspace: WorkspaceSummary_Serialize): WorkspaceInfo_Serialize => {
+    const info = workspaceInfo(isReadOnly(workspace), { id, name: workspace.name ?? "" });
+    const notice = listed(workspace).damaged_snapshot;
+    return notice ? { ...info, damaged_snapshot: notice } : info;
+  };
 
   /** Whether the workspace reads as read-only: it is, or the mock was installed with `readOnly`. */
   const isReadOnly = (workspace: WorkspaceSummary_Serialize) => options.readOnly === true || workspace.read_only;
@@ -1486,6 +1577,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       throw {
         kind: "workspace_closed",
         message: "the workspace was closed after a failed write and could not be opened again",
+        outcome_unknown: false,
       } satisfies CommandError;
     }
   }
@@ -1566,6 +1658,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       const id = `imported-${version}-${index}`;
       state.items.push({
         ...node(id, row.type, `IMP-${state.items.length + 1}`, row.title),
+        priority: row.priority,
         start_date: row.start_date,
         due_date: row.due_date,
       });
@@ -1596,10 +1689,32 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
   mockIPC(
     async (command, payload) => {
       // The answer crosses the IPC boundary as JSON: a client never gets the fixtures themselves.
-      return JSON.parse(JSON.stringify((await respond(command, payload)) ?? null));
+      const answer = JSON.parse(JSON.stringify((await respond(command, payload)) ?? null));
+      const tagged = command === "core_execute" || command === "core_query";
+      const type = tagged ? read(payload, command === "core_execute" ? "command" : "query").type : "";
+      await state.lateAnswers.get(tagged ? `${command}:${type}` : command);
+      failWrite(command, payload, answer);
+      return answer;
     },
     { shouldMockEvents: true },
   );
+
+  /** Throws what `writeFails` asks of the call that has just done its work, once. */
+  function failWrite(command: string, payload: unknown, executed: Executed_Serialize): void {
+    const key = command === "core_execute" ? `${command}:${read(payload, "command").type}` : command;
+    const fails = state.writeFails.get(key);
+    if (!fails) return;
+    state.writeFails.delete(key);
+    if (fails === "recovered") {
+      throw { kind: "recovered", message: WRITE_FAILURE, executed };
+    }
+    const message = `storage: ${WRITE_FAILURE}; it is not known whether the command was written: read the workspace before repeating it (open it again first when it is closed)`;
+    if (fails === "unknown") {
+      throw { kind: "outcome_unknown", message } satisfies CommandError;
+    }
+    state.closed = true;
+    throw { kind: "workspace_closed", message, outcome_unknown: true } satisfies CommandError;
+  }
 
   async function respond(command: string, payload: unknown): Promise<unknown> {
     if (command === "core_execute" || command === "core_query") {
@@ -1620,10 +1735,10 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     // the workspace that is open then: a call for one that is no longer open is refused and runs
     // nothing. A core call that names none (the app has not been told which one is open) runs on
     // the open one; an export or a backup has to name one.
-    const writesFile = WRITES_FILE.has(command);
-    if (tagged || writesFile) {
+    const namesWorkspace = NAMES_WORKSPACE.has(command);
+    if (tagged || namesWorkspace) {
       const { workspace } = payload as { workspace?: string | null };
-      if (writesFile && typeof workspace !== "string") {
+      if (namesWorkspace && typeof workspace !== "string") {
         throw `invalid args \`workspace\` for command \`${command}\`: missing`;
       }
       if (workspace != null && workspace !== state.openWorkspaceId) {
@@ -1647,9 +1762,10 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       throw {
         kind: "workspace_closed",
         message: "the workspace was closed after a failed write and could not be opened again",
+        outcome_unknown: false,
       } satisfies CommandError;
     }
-    if (command === "core_execute" && isReadOnly(judged)) {
+    if ((command === "core_execute" || command === "attachment_add") && isReadOnly(judged)) {
       throw {
         kind: "read_only",
         doc_version: 9,
@@ -1659,6 +1775,56 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       } satisfies CommandError;
     }
     switch (key) {
+      case "attachment_add":
+        return await attachFile(payload as { node: string; path: string });
+      case "attachment_open": {
+        const asked = payload as { node: string; sha256: string };
+        openedType(asked);
+        attachedContent(asked);
+        return null;
+      }
+      case "attachment_save": {
+        const asked = payload as { node: string; sha256: string; path: string };
+        const spelled = (file: string) => file.toLowerCase().replaceAll("/", "\\");
+        if (spelled(asked.path).startsWith(`${spelled(judged.dir)}\\`)) {
+          throw refusal(`invalid: an attachment cannot be saved into the workspace folder: ${asked.path}`);
+        }
+        attachedContent(asked);
+        return null;
+      }
+      case "attachment_missing": {
+        const { sha256s } = payload as { sha256s: string[] };
+        return sha256s.filter((sha256) => state.missingContent.has(sha256));
+      }
+      case "core_execute:add_attachment": {
+        // As the core runs it for an undo: the content has to be in the store.
+        const { node: id, sha256, file_name, media_type } = tagged as unknown as {
+          node: string;
+          sha256: string;
+          file_name: string;
+          media_type: string;
+        };
+        const target = liveNode(id);
+        if (state.missingContent.has(sha256)) {
+          throw refusal(`invalid: the attachment store holds no content ${sha256}`);
+        }
+        const size = [...state.files.values()].find((file) => contentHash(file.content) === sha256)?.size ?? 1200;
+        return await addReference(target, { sha256, file_name, media_type, size });
+      }
+      case "core_execute:remove_attachment": {
+        const { node: id, sha256 } = tagged as unknown as { node: string; sha256: string };
+        const target = liveNode(id);
+        const held = target.attachments.find((one) => one.sha256 === sha256);
+        if (!held) {
+          version += 1;
+          return executed(version, []);
+        }
+        target.attachments = target.attachments.filter((one) => one !== held);
+        const inverse: Command_Serialize | null = state.missingContent.has(sha256)
+          ? null
+          : { type: "add_attachment", node: id, sha256, file_name: held.file_name, media_type: held.media_type };
+        return await sendChange([changedNode(id)], inverse);
+      }
       case "app_info":
         return { name: "Keel", version: "0.0.0" };
       case "workspace_info": {
@@ -1673,18 +1839,14 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           state.closed = false;
           state.importPlan = null;
         }
-        const open = openWorkspace();
-        return workspaceInfo(isReadOnly(open), {
-          id: state.openWorkspaceId,
-          name: open.name ?? "",
-        });
+        return infoOf(state.openWorkspaceId, openWorkspace());
       }
       case "workspaces_list":
-        return state.workspaces;
+        return state.workspaces.map(listed);
       case "workspace_current":
         // As in the shell, no workspace is open while starting has failed.
         if (state.startupError) throw state.startupError;
-        return openWorkspace();
+        return listed(openWorkspace());
       case "data_dir_hazard":
         return state.dataDirHazard;
       case "plugin:dialog|save":
@@ -1754,7 +1916,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         state.openWorkspaceId = id;
         // As in the shell, opening a workspace after a failed start makes it the open one.
         state.startupError = null;
-        return workspaceInfo(isReadOnly(target), { id, name: target.name ?? "" });
+        return infoOf(id, target);
       }
       case "core_execute:rename_workspace": {
         const { name } = tagged as unknown as { name: string };
@@ -2893,6 +3055,67 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
   }
 
   /** Sends `core-changed` for a change the core made, and answers what `core_execute` answers. */
+  /** The project or item a command writes, refused as the core refuses a missing or deleted one. */
+  function liveNode(id: string): Node_Serialize {
+    const found = state.items.find((item) => item.id === id) ?? state.projects.find((project) => project.id === id);
+    if (!found) throw notFound("node", id);
+    if (found.tombstone) throw refusal(`invalid: item ${id} is deleted`);
+    return found;
+  }
+
+  const changedNode = (id: string): ChangedEntity =>
+    state.projects.some((project) => project.id === id) ? { type: "project", id } : { type: "item", id };
+
+  /** Writes the reference of `AddAttachment`; content the node holds changes nothing. */
+  async function addReference(
+    target: Node_Serialize,
+    added: { sha256: string; file_name: string; media_type: string; size: number },
+  ): Promise<Executed_Serialize> {
+    if (target.attachments.some((held) => held.sha256 === added.sha256)) {
+      version += 1;
+      return executed(version, []);
+    }
+    target.attachments = [...target.attachments, { ...added, added_by: PERSON, added_at: Date.now() }];
+    return await sendChange([changedNode(target.id)], {
+      type: "remove_attachment",
+      node: target.id,
+      sha256: added.sha256,
+    });
+  }
+
+  /** As the shell's `attachment_add`: `Core::store_blob` with its limit, then `AddAttachment`. */
+  async function attachFile({ node: id, path }: { node: string; path: string }) {
+    const file_name = path.split(/[\\/]/).pop() ?? path;
+    const file = state.files.get(path) ?? { size: 1200, content: file_name };
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      throw refusal(`invalid: the file is larger than the ${MAX_ATTACHMENT_BYTES} bytes an attachment can have`);
+    }
+    const sha256 = contentHash(file.content);
+    state.missingContent.delete(sha256);
+    return await addReference(liveNode(id), {
+      sha256,
+      file_name,
+      media_type: "application/octet-stream",
+      size: file.size,
+    });
+  }
+
+  /** As the shell refuses to open what the system may run. */
+  function openedType({ node: id, sha256 }: { node: string; sha256: string }) {
+    const name = liveNode(id).attachments.find((held) => held.sha256 === sha256)?.file_name;
+    if (name === undefined) return;
+    const ending = /\.([^.]*)$/.exec(name.replace(/[. ]+$/, ""))?.[1];
+    if (ending !== undefined && OPENED_TYPES.has(ending.toLowerCase())) return;
+    const refused = ending === undefined ? "a file without a type" : `.${ending} files`;
+    throw refusal(`invalid: Keel does not open ${refused}, which may run a program. Use Save as… to keep a copy`);
+  }
+
+  /** As the shell finds the content `attachment_open` and `attachment_save` read. */
+  function attachedContent({ node: id, sha256 }: { node: string; sha256: string }) {
+    if (!liveNode(id).attachments.some((held) => held.sha256 === sha256)) throw notFound("attachment", sha256);
+    if (state.missingContent.has(sha256)) throw notFound("attachment content", sha256);
+  }
+
   async function sendChange(
     entities: ChangedEntity[],
     inverse: Command_Serialize | null = null,

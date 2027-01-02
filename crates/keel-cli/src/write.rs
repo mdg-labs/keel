@@ -39,10 +39,11 @@ use std::io::Read as _;
 use std::path::Path;
 
 use keel_core::{
-    ChangedEntity, Command, Core, CsvImportOptions, CsvImportPlan, CsvImportedItem, Executed,
-    FieldType, ItemDetail, KeelError, NodeId, NodeKind, Patch, PersonId, Place, RestoreOptions,
-    ValidationError, Version, WorkspaceId, default_data_dir, resolve_field, resolve_field_values,
-    resolve_item, resolve_person, resolve_project, resolve_status, resolve_workflow, restore,
+    AttachmentRef, ChangedEntity, Command, Core, CsvImportOptions, CsvImportPlan, CsvImportedItem,
+    Executed, FieldType, ItemDetail, KeelError, NodeId, NodeKind, Patch, PersonId, Place,
+    RestoreOptions, Sha256Hex, ValidationError, Version, WorkspaceId, default_data_dir,
+    resolve_attachment, resolve_field, resolve_field_values, resolve_item, resolve_person,
+    resolve_project, resolve_status, resolve_workflow, restore,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -103,6 +104,9 @@ pub struct Written {
     /// A project's key prefix, or a task's key.
     pub key: String,
     pub id: NodeId,
+    /// For an attachment: the one that was attached or taken off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<Attached>,
     /// For a dependency: the task the task of `key` waits for (the predecessor).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub depends_on: Option<Predecessor>,
@@ -111,6 +115,24 @@ pub struct Written {
     pub restore: Option<String>,
     /// The document version after the command.
     pub version: Version,
+}
+
+/// An attachment a write names.
+#[derive(Debug, Serialize)]
+pub struct Attached {
+    pub file_name: String,
+    pub sha256: Sha256Hex,
+    pub size: u64,
+}
+
+impl From<&AttachmentRef> for Attached {
+    fn from(held: &AttachmentRef) -> Self {
+        Self {
+            file_name: held.file_name.clone(),
+            sha256: held.sha256.clone(),
+            size: held.size,
+        }
+    }
 }
 
 /// The task a dependency's task waits for.
@@ -133,6 +155,8 @@ pub enum Action {
     Moved,
     DependencyAdded,
     DependencyRemoved,
+    Attached,
+    Detached,
     Deleted,
     Restored,
 }
@@ -422,6 +446,8 @@ fn task(core: &mut Core, command: &TaskCommand, workspace: Option<WorkspaceId>) 
         TaskCommand::Move(args) => move_task(core, args),
         TaskCommand::Depend(args) => depend_task(core, args, true, workspace),
         TaskCommand::Undepend(args) => depend_task(core, args, false, workspace),
+        TaskCommand::Attach { task, file } => attach_file(core, task, file),
+        TaskCommand::Detach { task, name } => detach(core, task, name),
         TaskCommand::Delete { task } => {
             let item = resolve_item(core, task, true)?;
             let executed = execute(core, Command::DeleteItem { id: item.node.id })?;
@@ -438,9 +464,11 @@ fn task(core: &mut Core, command: &TaskCommand, workspace: Option<WorkspaceId>) 
             Ok(item_written(Action::Restored, &item, &executed))
         }
         // `main` runs the commands that read through `read`.
-        TaskCommand::List(_) | TaskCommand::Show { .. } | TaskCommand::Children { .. } => {
-            Err(not_a_write())
-        }
+        TaskCommand::List(_)
+        | TaskCommand::Show { .. }
+        | TaskCommand::Children { .. }
+        | TaskCommand::Attachments { .. }
+        | TaskCommand::Attachment { .. } => Err(not_a_write()),
     }
 }
 
@@ -691,6 +719,59 @@ fn depend_task(
     Ok(done)
 }
 
+/// Stores the file and attaches it under its name. The task is resolved first, without the
+/// deleted ones, so that nothing is stored for a task that cannot take it.
+fn attach_file(core: &mut Core, task: &str, file: &Path) -> Result<Written> {
+    let unreadable = |why: String| Failure::Usage(format!("cannot read {}: {why}", file.display()));
+    let metadata = std::fs::metadata(file).map_err(|error| unreadable(error.to_string()))?;
+    if !metadata.is_file() {
+        return Err(unreadable("it is not a file".to_owned()));
+    }
+    File::open(file).map_err(|error| unreadable(error.to_string()))?;
+    let item = resolve_item(core, task, false)?;
+    let blob = core.store_blob(file)?;
+    let executed = execute(
+        core,
+        Command::AddAttachment {
+            node: item.node.id,
+            sha256: blob.sha256.clone(),
+            file_name: blob.file_name.clone(),
+            media_type: blob.media_type,
+        },
+    )?;
+    let mut done = item_written(Action::Attached, &item, &executed);
+    // A task that holds the content already keeps the name it has for it.
+    let held = item
+        .node
+        .attachments
+        .iter()
+        .find(|held| held.sha256 == blob.sha256);
+    done.attachment = Some(held.map_or(
+        Attached {
+            file_name: blob.file_name,
+            sha256: blob.sha256,
+            size: blob.size,
+        },
+        Attached::from,
+    ));
+    Ok(done)
+}
+
+fn detach(core: &mut Core, task: &str, name: &str) -> Result<Written> {
+    let item = resolve_item(core, task, true)?;
+    let held = resolve_attachment(&item.node, name)?;
+    let executed = execute(
+        core,
+        Command::RemoveAttachment {
+            node: item.node.id,
+            sha256: held.sha256.clone(),
+        },
+    )?;
+    let mut done = item_written(Action::Detached, &item, &executed);
+    done.attachment = Some(Attached::from(&held));
+    Ok(done)
+}
+
 fn place(core: &Core, args: &PlaceArgs) -> Result<Place> {
     match (&args.after, args.first) {
         (Some(sibling), _) => Ok(Place::After(resolve_item(core, sibling, false)?.node.id)),
@@ -814,6 +895,7 @@ fn written(
         kind,
         key,
         id,
+        attachment: None,
         depends_on: None,
         restore: None,
         version: executed.version.clone(),
@@ -835,6 +917,13 @@ fn not_a_write() -> Failure {
 }
 
 impl Written {
+    /// The name of the attachment, as text; empty for a write that is about none.
+    fn file_name(&self) -> String {
+        self.attachment
+            .as_ref()
+            .map_or_else(String::new, |held| clean(&held.file_name))
+    }
+
     /// The task a dependency's task waits for, as text; empty for a write that is no dependency.
     fn predecessor(&self) -> String {
         self.depends_on
@@ -870,9 +959,16 @@ impl Written {
                         self.predecessor()
                     )
                 }
+                Action::Attached => format!("Attached {} to {what}.", self.file_name()),
+                Action::Detached => format!("Detached {} from {what}.", self.file_name()),
                 Action::Deleted => format!("Deleted {what}, with everything below it."),
                 Action::Restored => format!("Restored {what}."),
             }
+        } else if matches!(self.action, Action::Attached) {
+            format!(
+                "No change: {what} already holds this content, as {}.",
+                self.file_name()
+            )
         } else if matches!(self.action, Action::DependencyRemoved) {
             format!(
                 "No change: {what} does not depend on {}.",

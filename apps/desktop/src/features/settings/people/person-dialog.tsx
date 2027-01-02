@@ -16,6 +16,7 @@ import { Form } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { refusalOf } from "@/features/settings/workflows/workflow-data";
 import type { Person_Serialize } from "@/lib/bindings.gen";
+import { isOutcomeUnknown } from "@/lib/core";
 import { useCoreCommand } from "@/lib/use-core";
 
 /** The core's refusal of a blank name (`PersonError::EmptyDisplayName`, as a validation error). */
@@ -61,6 +62,12 @@ export function PersonDialog({
       );
       onClose();
     } catch (failure) {
+      // A new person may be there, so the form does not offer them again (`execute` says why).
+      // An edit sent again leaves the same person.
+      if (person === undefined && isOutcomeUnknown(failure)) {
+        onClose();
+        return;
+      }
       const text = refusalOf(failure);
       setRefusal({
         at: ABOUT_NAME.test(text) ? "name" : ABOUT_EMAIL.test(text) ? "email" : "action",

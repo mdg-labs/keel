@@ -184,6 +184,7 @@
         "018bcfe5-6815-743f-8ad5-a836224a0edc",
         "018bcfe5-6817-77cf-b792-8865ec7b1868"
       ],
+      "attachments": [],
       "created_at": 1760000012000,
       "created_by": "01900000-0000-7000-8000-000000000011",
       "updated_at": 1760000017000,
@@ -359,6 +360,7 @@
       "name": "Shelved",
       "workflow": "018bcfe5-6801-7735-80db-d7e668859a70",
       "enabled_fields": [],
+      "attachments": [],
       "created_at": 1760000013000,
       "created_by": "01900000-0000-7000-8000-000000000011",
       "updated_at": 1760000013000,

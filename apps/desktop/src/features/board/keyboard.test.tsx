@@ -455,6 +455,17 @@ describe("a move the core refuses", () => {
     await expect.poll(focused).toBe("Card 1");
   });
 
+  it("does not say that a move failed when it cannot be told whether it was made", async () => {
+    const shell = seed();
+    tasks(shell, TODO, ["1", "2"]);
+    await renderBoard();
+    shell.state.writeFails.set("core_execute:batch", "unknown");
+    await focusCard("Card 1");
+    await userEvent.keyboard(alt("ArrowRight"));
+    await expect.poll(announced).toContain("It is not known whether Card 1 was moved. storage: ");
+    expect(page.getByText("The card could not be moved.", { exact: true }).elements()).toHaveLength(0);
+  });
+
   it("keeps a card in its place after a refused reorder", async () => {
     const shell = seed();
     tasks(shell, TODO, ["1", "2", "3"]);

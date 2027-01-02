@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JsonValue } from "@/lib/bindings.gen";
-import { heldOf, isOpenableUrl } from "./field-value";
+import { heldOf, isOpenableUrl, splitAddress } from "./field-value";
 
 // What a stored value is readable as is the core's to say (`unreadable_fields` of the item, tested
 // in crates/keel-core/tests/item_field_reads.rs); these tables cover what the app does with that
@@ -67,5 +67,21 @@ describe("heldOf, what an item holds for a field given the core's answer", () =>
     [{ type: "number", value: 5 }],
   ])("is unreadable whatever is stored when the core says so: %j", (stored) => {
     expect(heldOf(stored, true)).toEqual({ kind: "unreadable" });
+  });
+});
+
+describe("splitAddress", () => {
+  it.each([
+    ["https://example.com", ["example.com", "", ""]],
+    ["https://example.com/spec", ["example.com", "", "/spec"]],
+    ["http://example.com/spec", ["http://example.com", "", "/spec"]],
+    ["HTTPS://example.com/spec", ["HTTPS://example.com", "", "/spec"]],
+    ["https://example.com/a/long/path/to/the-page.html", ["example.com", "/a/long/path/to/the-p", "age.html"]],
+    ["https://example.com?query=1", ["example.com", "", "?query=1"]],
+    ["https://evil.example\\@example.com", ["evil.example", "\\@exa", "mple.com"]],
+    ["https://\\evil.example/spec", ["\\evil.example", "", "/spec"]],
+    ["https://example.com/a/ends/in/\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}", ["example.com", "/a/ends/in/\u{1F600}\u{1F600}", "\u{1F600}".repeat(8)]],
+  ])("splits %j", (address, parts) => {
+    expect(splitAddress(address)).toEqual(parts);
   });
 });

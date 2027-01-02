@@ -5,22 +5,36 @@ import {
   CircleAlertIcon,
   CopyIcon,
   EllipsisIcon,
+  Maximize2Icon,
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { Fragment, type ReactNode, useRef, useState } from "react";
+import {
+  Fragment,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { ItemKey, KindIcon, ShortcutHint } from "@/components/marks";
 import { Button } from "@/components/ui/button";
 import { DrawerClose } from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Skeleton } from "@/components/ui/skeleton";
+import { bindingOf, stepLabel } from "@/features/commands/keymap";
+import { stepOf } from "@/features/commands/shortcuts";
 import { DeleteItemDialog } from "@/features/items/delete-item";
 import { Delayed } from "@/features/shell/states";
 import type { ItemDetail_Serialize, Node_Serialize, NodeId } from "@/lib/bindings.gen";
 import { ask, type CoreError } from "@/lib/core";
 import { useReadOnly } from "@/lib/read-only";
 import { CORE_QUERY_KEY } from "@/lib/query-client";
+import { cn } from "@/lib/utils";
+import { ChangeParentItem, ParentMenu, ParentPopover, useParentMove } from "./hierarchy/parent-control";
 import { WithTooltip } from "./property-row";
 
 /** The tree has four levels, so a chain longer than this is not one. */
@@ -58,18 +72,153 @@ export function useAncestors(detail: ItemDetail_Serialize) {
   });
 }
 
-/** How the path of an item opens what it names: the project's page, or an item in the panel. */
+/** How the path of an item opens what it names: the project's page, or an item. */
 export type PathActions = {
   onOpenItem: (id: NodeId) => void;
   onOpenProject: (id: NodeId) => void;
 };
 
 /**
- * The project and the epic or task an item is under. Each crumb opens its node when `actions` say
- * how (the project through `onOpenProject`, an item in the panel through `onOpenItem`), and is
- * plain text when they do not.
+ * Whether the path is wider than the bar has room for. `spacer` is the empty rest of the bar, so the
+ * room for the path is its own width and the spacer's together. `content` names what the path says:
+ * the width it needs is measured anew when that changes.
  */
-function Path({ detail, actions }: { detail: ItemDetail_Serialize; actions?: PathActions }) {
+function useTooWide(content: string, spacer: RefObject<HTMLElement | null>) {
+  const path = useRef<HTMLElement>(null);
+  const [needed, setNeeded] = useState<{ content: string; width: number } | null>(null);
+  const [resizes, setResizes] = useState(0);
+  const tooWide = needed?.content === content;
+
+  useLayoutEffect(() => {
+    const nav = path.current;
+    if (!nav) return;
+    if (!tooWide) {
+      if (nav.scrollWidth > nav.clientWidth) setNeeded({ content, width: nav.scrollWidth });
+    } else if (nav.clientWidth + (spacer.current?.clientWidth ?? 0) > needed.width) {
+      setNeeded(null);
+    }
+  }, [content, needed, resizes, spacer, tooWide]);
+  useEffect(() => {
+    const nav = path.current;
+    const rest = spacer.current;
+    if (!nav || !rest) return;
+    // Every change of size is measured again. The list is watched too: the room may be back to what
+    // it was when the observer last looked, with the whole path now in it.
+    const observer = new ResizeObserver(() => setResizes((count) => count + 1));
+    for (const element of [nav, nav.firstElementChild, rest]) if (element) observer.observe(element);
+    return () => observer.disconnect();
+  }, [spacer]);
+
+  return [path, tooWide] as const;
+}
+
+const CRUMB = "h-7 max-w-full gap-1 px-1.5 font-normal text-ui text-muted-foreground sm:h-7 sm:text-ui";
+
+function openNode(node: Node_Serialize, actions: PathActions) {
+  if (node.kind === "project") actions.onOpenProject(node.id);
+  else actions.onOpenItem(node.id);
+}
+
+/** The "…" crumb: a menu of the crumbs that do not fit the bar. */
+function HiddenCrumbs({ nodes, actions }: { nodes: Node_Serialize[]; actions?: PathActions }) {
+  return (
+    <Menu>
+      <WithTooltip label="Show the rest of the path">
+        <MenuTrigger
+          render={<Button aria-label="Show the rest of the path" className={CRUMB} variant="ghost" />}
+        >
+          …
+        </MenuTrigger>
+      </WithTooltip>
+      <MenuPopup align="start" className="max-w-72">
+        {nodes.map((node) => (
+          <MenuItem disabled={!actions} key={node.id} onClick={() => actions && openNode(node, actions)}>
+            <span className="min-w-0 break-words">{node.title}</span>
+          </MenuItem>
+        ))}
+      </MenuPopup>
+    </Menu>
+  );
+}
+
+/**
+ * The crumbs from the project to the node the item is under, the last with its `menu`. When they do
+ * not all fit, the project and the last stay, those between them collapse into one "…" crumb, and
+ * what is still too long is truncated.
+ */
+function Crumbs({
+  nodes,
+  actions,
+  menu,
+  spacer,
+}: {
+  nodes: Node_Serialize[];
+  actions?: PathActions;
+  menu: ReactNode;
+  spacer: RefObject<HTMLElement | null>;
+}) {
+  const [path, tooWide] = useTooWide(JSON.stringify(nodes.map((node) => node.title)), spacer);
+  const last = nodes.length - 1;
+  const hidden = tooWide ? nodes.slice(1, last) : [];
+  return (
+    // The padding keeps the focus rings inside what the overflow clips.
+    <nav aria-label="Item path" className="-m-1 min-w-0 shrink overflow-hidden p-1" ref={path}>
+      <ol className={cn("flex items-center gap-1 text-muted-foreground text-ui", !tooWide && "w-max")}>
+        {nodes.map((node, index) => {
+          if (hidden.length > 0 && index > 0 && index < last) {
+            return index === 1 ? (
+              <Fragment key="hidden">
+                <ChevronRightIcon aria-hidden className="size-3.5 shrink-0" />
+                <li className="shrink-0">
+                  <HiddenCrumbs actions={actions} nodes={hidden} />
+                </li>
+              </Fragment>
+            ) : null;
+          }
+          return (
+            <Fragment key={node.id}>
+              {index > 0 ? <ChevronRightIcon aria-hidden className="size-3.5 shrink-0" /> : null}
+              <li className={cn("flex items-center", tooWide ? "min-w-0" : "shrink-0")}>
+                {actions ? (
+                  <Button
+                    className={cn(CRUMB, "min-w-0 shrink")}
+                    onClick={() => openNode(node, actions)}
+                    title={node.title}
+                    variant="ghost"
+                  >
+                    <span className="truncate">{node.title}</span>
+                  </Button>
+                ) : (
+                  <span className="truncate" title={node.title}>
+                    {node.title}
+                  </span>
+                )}
+                {index === last ? menu : null}
+              </li>
+            </Fragment>
+          );
+        })}
+      </ol>
+    </nav>
+  );
+}
+
+/**
+ * The project and the epic or task an item is under. Each crumb opens its node when `actions` say
+ * how (the project through `onOpenProject`, an item through `onOpenItem`), and is
+ * plain text when they do not. `menu` is what the crumb of the direct parent offers.
+ */
+function Path({
+  detail,
+  actions,
+  menu,
+  spacer,
+}: {
+  detail: ItemDetail_Serialize;
+  actions?: PathActions;
+  menu: (project: Node_Serialize) => ReactNode;
+  spacer: RefObject<HTMLElement | null>;
+}) {
   const ancestors = useAncestors(detail);
   if (ancestors.isError) {
     return (
@@ -92,33 +241,14 @@ function Path({ detail, actions }: { detail: ItemDetail_Serialize; actions?: Pat
       </Delayed>
     );
   }
+  const [project] = ancestors.data;
   return (
-    <nav aria-label="Item path" className="min-w-0 shrink">
-      <ol className="flex min-w-0 items-center gap-1 text-muted-foreground text-ui">
-        {ancestors.data.map((node, index) => (
-          <Fragment key={node.id}>
-            {index > 0 ? (
-              <ChevronRightIcon aria-hidden className="size-3.5 shrink-0" />
-            ) : null}
-            <li className="min-w-0 truncate" title={node.title}>
-              {actions ? (
-                <Button
-                  className="h-7 max-w-full gap-1 px-1.5 font-normal text-ui text-muted-foreground sm:h-7 sm:text-ui"
-                  onClick={() =>
-                    node.kind === "project" ? actions.onOpenProject(node.id) : actions.onOpenItem(node.id)
-                  }
-                  variant="ghost"
-                >
-                  <span className="truncate">{node.title}</span>
-                </Button>
-              ) : (
-                node.title
-              )}
-            </li>
-          </Fragment>
-        ))}
-      </ol>
-    </nav>
+    <Crumbs
+      actions={actions}
+      menu={project ? menu(project) : null}
+      nodes={ancestors.data}
+      spacer={spacer}
+    />
   );
 }
 
@@ -129,7 +259,8 @@ function CopyKey({ itemKey }: { itemKey: string }) {
       <WithTooltip label="Copy key">
         <Button
           aria-label={`Copy key ${itemKey}`}
-          className="h-7 gap-1 px-1.5 sm:h-7"
+          // The button pulls its icons into the gap, which would draw this one against the key.
+          className="h-7 gap-1.5 px-1.5 sm:h-7 [&_svg]:mx-0"
           onClick={() => {
             navigator.clipboard.writeText(itemKey).then(
               () => setState("copied"),
@@ -182,53 +313,179 @@ export function PanelBar({ children, actions }: { children?: ReactNode; actions?
   );
 }
 
+/** The keys that open the item of the panel as a page (`panel:open-page` of the keymap). */
+const OPEN_PAGE_STEP = bindingOf("panel:open-page")?.keys[0] ?? "";
+
+/** What is drawn above the panel and has keys of its own. */
+const ABOVE_PANEL = ["menu", "select", "popover", "dialog", "alert-dialog", "command-dialog"]
+  .map((popup) => `[data-slot=${popup}-popup]:not([data-ending-style])`)
+  .join(",");
+
 /**
- * The header bar of an open item: the path to it (its project and what it is under, each opening
- * through `pathActions`), its key, which copies on click, and its kind; on the right a menu of
- * what can be done with the item (so far, delete it, which is disabled in a read-only workspace;
- * `onDeleted` runs once it is) and close.
- * `badges` mark what the core found wrong with the item.
+ * The panel's "Open as page" button and its shortcut. The keys are heard while the focus is in the
+ * panel itself, or nowhere (a field that was left with Enter) with nothing above the panel: a menu,
+ * a list or a dialog above the panel is drawn outside it, and the control that has one open keeps
+ * them while the focus is still on it. The field that has the focus is left first, so that what was
+ * typed in it is sent as when the panel is closed.
  */
-export function ItemHeaderBar({
+export function OpenPageButton({ onOpen }: { onOpen: () => void }) {
+  const button = useRef<HTMLButtonElement>(null);
+  const open = useRef(onOpen);
+  useLayoutEffect(() => {
+    open.current = onOpen;
+  });
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat || event.isComposing || stepOf(event) !== OPEN_PAGE_STEP) return;
+      const panel = button.current?.closest("[data-slot=drawer-popup]");
+      const { target } = event;
+      if (!(target instanceof Element) || !panel) return;
+      const nowhere = target === document.body && document.querySelector(ABOVE_PANEL) === null;
+      if (!nowhere && !panel.contains(target)) return;
+      if (target.matches("[aria-expanded=true]")) return;
+      // Neither the field nor the control under the focus takes the Enter.
+      event.preventDefault();
+      event.stopPropagation();
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      open.current();
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, []);
+  return (
+    <WithTooltip
+      label={
+        <>
+          Open as page{" "}
+          {stepLabel(OPEN_PAGE_STEP).map((key) => (
+            <ShortcutHint key={key}>{key}</ShortcutHint>
+          ))}
+        </>
+      }
+    >
+      <Button aria-label="Open as page" onClick={onOpen} ref={button} size="icon-sm" variant="ghost">
+        <Maximize2Icon />
+      </Button>
+    </WithTooltip>
+  );
+}
+
+/**
+ * The header of an open item, as the panel's bar and the header bar of the item's page both draw
+ * it. `frame` places its two parts: the `trail` is the path to the item (its project and what it is
+ * under, each opening through `pathActions`), its key, which copies on click, and its kind, and the
+ * `menu` is what can be done with the item (move it, or delete it; `onDeleted` runs once it is).
+ * The path is also where the parent is changed, from the menu of its last crumb, and why the core
+ * refused a move is shown after what `frame` draws. Moving and deleting are disabled in a read-only
+ * workspace. `badges` mark what the core found wrong with the item.
+ */
+export function ItemHeader({
   detail,
   onDeleted,
   pathActions,
   badges,
+  frame,
 }: {
   detail: ItemDetail_Serialize;
   onDeleted?: () => void;
   pathActions?: PathActions;
   /** The badges of the markers on the item, after its kind. */
   badges?: ReactNode;
+  frame: (parts: { trail: ReactNode; menu: ReactNode }) => ReactNode;
 }) {
   const { node } = detail;
   const [deleting, setDeleting] = useState(false);
   const readOnly = useReadOnly();
+  const move = useParentMove(detail);
+  const [picking, setPicking] = useState<"chevron" | "actions" | null>(null);
+  // The crumbs are drawn anew for another parent, so a move made from the chevron has to hand the
+  // focus to the chevron that replaces it. The move is noted before it is sent: the item under its
+  // new parent can be read before the move is answered, and the chevron drawn then takes the focus
+  // before the page does.
+  const [moved, setMoved] = useState<{ item: NodeId; parent: NodeId } | null>(null);
+  const focusTaken = useCallback(() => setMoved(null), []);
+  const moveFromChevron = {
+    ...move,
+    move: async (parent: NodeId) => {
+      const sent = { item: node.id, parent };
+      setMoved(sent);
+      const done = await move.move(parent);
+      if (!done) setMoved((noted) => (noted === sent ? null : noted));
+      return done;
+    },
+  };
+  const opener = useRef<HTMLElement | null>(null);
+  const actionsTrigger = useRef<HTMLButtonElement>(null);
+  const anchor = useRef<HTMLDivElement>(null);
+  const spacer = useRef<HTMLDivElement>(null);
+  const pickParent = (by: "chevron" | "actions", from: HTMLElement | null) => {
+    opener.current = from;
+    setPicking(by);
+  };
+  const menu = (
+    <Menu>
+      <WithTooltip label="Item actions">
+        <MenuTrigger
+          render={
+            <Button aria-label="Item actions" ref={actionsTrigger} size="icon-sm" variant="ghost" />
+          }
+        >
+          <EllipsisIcon />
+        </MenuTrigger>
+      </WithTooltip>
+      <MenuPopup align="end" finalFocus={picking === null}>
+        <ChangeParentItem label="Move to…" move={move} onClick={() => pickParent("actions", actionsTrigger.current)} />
+        <MenuSeparator />
+        <MenuItem disabled={readOnly} onClick={() => setDeleting(true)} variant="destructive">
+          <Trash2Icon />
+          Delete…
+        </MenuItem>
+      </MenuPopup>
+    </Menu>
+  );
+  const trail = (
+    <>
+      <div className="flex min-w-0 shrink items-center" ref={anchor}>
+        <Path
+          actions={pathActions}
+          detail={detail}
+          menu={(project) => (
+            <ParentMenu
+              detail={detail}
+              move={moveFromChevron}
+              onChangeParent={(from) => pickParent("chevron", from)}
+              onFocusTaken={focusTaken}
+              picking={picking !== null}
+              project={project}
+              takeFocus={moved?.item === node.id && moved.parent === detail.parent}
+            />
+          )}
+          spacer={spacer}
+        />
+      </div>
+      <ChevronRightIcon aria-hidden className="-mx-0.5 size-3.5 shrink-0 text-muted-foreground" />
+      <CopyKey itemKey={node.key} />
+      {node.kind === "project" ? null : <KindIcon kind={node.kind} />}
+      {badges}
+      <div aria-hidden className="min-w-0 flex-1" ref={spacer} />
+    </>
+  );
   return (
     <>
-      <PanelBar
-        actions={
-          <Menu>
-            <WithTooltip label="Item actions">
-              <MenuTrigger render={<Button aria-label="Item actions" size="icon-sm" variant="ghost" />}>
-                <EllipsisIcon />
-              </MenuTrigger>
-            </WithTooltip>
-            <MenuPopup align="end">
-              <MenuItem disabled={readOnly} onClick={() => setDeleting(true)} variant="destructive">
-                <Trash2Icon />
-                Delete…
-              </MenuItem>
-            </MenuPopup>
-          </Menu>
-        }
-      >
-        <Path actions={pathActions} detail={detail} />
-        <ChevronRightIcon aria-hidden className="-mx-0.5 size-3.5 shrink-0 text-muted-foreground" />
-        <CopyKey itemKey={node.key} />
-        {node.kind === "project" ? null : <KindIcon kind={node.kind} />}
-        {badges}
-      </PanelBar>
+      {frame({ trail, menu })}
+      {move.error ? (
+        <p className="shrink-0 border-b px-4 py-1.5 text-destructive-foreground text-xs" role="alert">
+          {move.error}
+        </p>
+      ) : null}
+      <ParentPopover
+        anchor={anchor}
+        detail={detail}
+        move={picking === "chevron" ? moveFromChevron : move}
+        onClose={() => setPicking(null)}
+        open={picking !== null}
+        opener={opener}
+      />
       {deleting ? (
         <DeleteItemDialog item={node} onClose={() => setDeleting(false)} onDeleted={onDeleted} />
       ) : null}

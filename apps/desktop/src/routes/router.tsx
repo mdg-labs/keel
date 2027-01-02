@@ -1,5 +1,7 @@
 import { createRouter, type RouterHistory } from "@tanstack/react-router";
+import { trackHistory } from "@/features/item-detail/open-page";
 import { homeRoute } from "./home";
+import { itemPageRoute } from "./item-page";
 import { activityRoute } from "./activity";
 import { settingsPageRoute, settingsRoute } from "./placeholders";
 import { settingsIndexRoute } from "./settings";
@@ -23,6 +25,7 @@ export const routeTree = rootRoute.addChildren([
   projectBoardRoute,
   projectCalendarRoute,
   projectGanttRoute,
+  itemPageRoute,
   projectSettingsRoute,
   searchRoute,
   activityRoute,
@@ -45,6 +48,7 @@ export const routerOptions = {
 
 /** The router of the app: `main.tsx` gives it the history of the window, tests a memory history. */
 export function createAppRouter(history: RouterHistory) {
+  trackHistory(history);
   return createRouter({ ...routerOptions, routeTree, history });
 }
 

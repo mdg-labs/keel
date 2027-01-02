@@ -1,3 +1,5 @@
+# A fixed version: THIRD_PARTY_LICENSES_RUST.txt is generated from this toolchain's copyright report,
+# so changing it means regenerating that file (docs/development.md).
 [toolchain]
-channel = "stable"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]

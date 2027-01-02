@@ -6,6 +6,7 @@ import {
   CoreError,
   execute,
   onCommandExecuted,
+  onOutcomeUnknown,
   onWorkspaceClosed,
   onWorkspaceSwitched,
   openWorkspace,
@@ -195,6 +196,87 @@ describe("announcing commands", () => {
     stop();
     await openWorkspace("w2");
     expect(switched).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a write that failed after its record reached the log", () => {
+  const command = { type: "rename_workspace", name: "Home" } as const;
+  const answer = { command_id: "c1", version: "01", inverse: null };
+  const recovered = { kind: "recovered", message: "cannot flush", executed: answer };
+  const unknown = { kind: "outcome_unknown", message: "it is not known" };
+
+  /** A shell whose `core_execute` fails with `error`, held until `release` runs. */
+  function held(error: unknown) {
+    let release: () => void = () => {};
+    mockIPC(async (name) => {
+      if (name === "workspace_open") return { workspace: { id: "w2", name: "Second" } };
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      throw error;
+    });
+    return () => release();
+  }
+
+  function heard() {
+    const executed: unknown[] = [];
+    const lost: CoreError[] = [];
+    const stops = [
+      onCommandExecuted((done) => executed.push(done)),
+      onOutcomeUnknown((error) => lost.push(error)),
+    ];
+    return { executed, lost, stop: () => stops.forEach((stop) => stop()) };
+  }
+
+  it("is run and replayed with what was executed when the command was made", async () => {
+    const toast = vi.spyOn(toastManager, "add").mockReturnValue("t");
+    mockIPC(() => {
+      throw recovered;
+    });
+    const seen = heard();
+    expect(await execute(command)).toEqual(answer);
+    expect(await replay(command)).toEqual(answer);
+    expect(seen.executed).toEqual([answer]);
+    expect(seen.lost).toEqual([]);
+    expect(toast.mock.calls.map(([shown]) => [shown.title, shown.description])).toEqual([
+      ["The change was made, but saving it failed", "cannot flush"],
+      ["The change was made, but saving it failed", "cannot flush"],
+    ]);
+    seen.stop();
+  });
+
+  it("tells what listens when the outcome is not known, and toasts for execute only", async () => {
+    const toast = vi.spyOn(toastManager, "add").mockReturnValue("t");
+    mockIPC(() => {
+      throw unknown;
+    });
+    const seen = heard();
+    expect((await failure(execute(command))).outcomeUnknown).toBe(true);
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(toast).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: "It is not known whether the change was made" }),
+    );
+    expect((await failure(replay(command))).outcomeUnknown).toBe(true);
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(seen.lost.map((error) => error.message)).toEqual(["it is not known", "it is not known"]);
+    seen.stop();
+  });
+
+  it.each([
+    ["was made", recovered],
+    ["may have been made", unknown],
+  ])("says nothing of one that %s in a workspace that was left meanwhile", async (_name, error) => {
+    const toast = vi.spyOn(toastManager, "add").mockReturnValue("t");
+    const release = held(error);
+    const seen = heard();
+    const running = execute(command).catch(() => undefined);
+    await openWorkspace("w2");
+    release();
+    await running;
+    expect(toast).not.toHaveBeenCalled();
+    expect(seen.executed).toEqual([]);
+    expect(seen.lost).toEqual([]);
+    seen.stop();
   });
 });
 

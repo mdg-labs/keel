@@ -87,6 +87,7 @@
 //! one ID. A migration must not create nodes unless the step is made safe against that first.
 
 mod add_dependencies;
+mod add_field_states;
 mod add_views;
 mod mark_descendants;
 mod record_versions;

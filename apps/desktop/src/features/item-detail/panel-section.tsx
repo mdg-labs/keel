@@ -8,7 +8,7 @@ import { WithTooltip } from "./property-row";
 /**
  * A section of the detail panel's content (docs/design.md section 6.5): a 28 px header with the
  * section's name in UI size and weight 600, an optional count right after it and the section's
- * action at the right, then the content.
+ * action at the right, then the content. A section with nothing in it is its header alone.
  */
 export function PanelSection({
   title,
@@ -18,9 +18,9 @@ export function PanelSection({
   className,
 }: {
   title: string;
-  count?: number;
+  count?: ReactNode;
   action?: ReactNode;
-  children: ReactNode;
+  children?: ReactNode;
   className?: string;
 }) {
   return (

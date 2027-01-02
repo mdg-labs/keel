@@ -14,11 +14,11 @@ mod import_csv {
 
     use keel_core::{
         AgentIdentity, AuthorContext, ChangedEntity, Client, Command, Core, CsvColumnKind,
-        CsvColumnMapping, CsvDelimiter, CsvImportOptions, CsvImportParent, CsvImportPlan,
+        CsvColumnMapping, CsvDelimiter, CsvFault, CsvImportOptions, CsvImportParent, CsvImportPlan,
         CsvPositionMapping, CsvProblem, FieldId, FieldType, FixedClock, HistoryEntry, IdSourceExt,
         KeelError, MAX_IMPORT_BYTES, MAX_IMPORT_COLUMNS, MAX_IMPORT_ROWS, NodeId, NodeKind,
-        OptionId, Page, PersonId, PersonKind, Query, QueryResult, SeededIdSource, StatusCategory,
-        StatusId, Timestamp, ValidationError, list_workspaces,
+        OptionId, Page, PersonId, PersonKind, Priority, Query, QueryResult, SeededIdSource,
+        StatusCategory, StatusId, Timestamp, ValidationError, list_workspaces,
     };
     use keel_domain::WorkspaceId;
     use keel_store::test_support::Migration;
@@ -26,7 +26,7 @@ mod import_csv {
     use serde_json::{Value, json};
 
     use crate::common::{
-        TempDir, ahead_of_this_build, author, commit_metas, config, create, create_item,
+        TempDir, ahead_of_this_build, author, commit_metas, config, copy_dir, create, create_item,
         create_person, create_project, created_item, list_workflows, person, project_id,
     };
 
@@ -149,6 +149,15 @@ mod import_csv {
             row,
             column: Some(column.to_owned()),
             reason: reason.to_owned(),
+            fault: None,
+        }
+    }
+
+    /// A problem whose remedy each client words its own way.
+    fn faulted(row: u64, column: &str, fault: CsvFault, reason: &str) -> CsvProblem {
+        CsvProblem {
+            fault: Some(fault),
+            ..problem(row, column, reason)
         }
     }
 
@@ -414,7 +423,7 @@ mod import_csv {
                 title: None,
                 start_date: keel_core::Patch::Set("2026-12-01".parse().unwrap()),
                 due_date: keel_core::Patch::Set("2026-12-24".parse().unwrap()),
-                priority: keel_core::Patch::Keep,
+                priority: keel_core::Patch::Set(Priority::Urgent),
             },
         );
         run(
@@ -500,6 +509,207 @@ mod import_csv {
         assert_eq!(planned.problems, []);
         core.apply_csv_import(&author(1), &planned).unwrap();
         assert_eq!(exported(&core, again), original);
+    }
+
+    fn set_priority(core: &mut Core, id: NodeId, priority: Priority) {
+        run(
+            core,
+            Command::UpdateItem {
+                id,
+                title: None,
+                start_date: keel_core::Patch::Keep,
+                due_date: keel_core::Patch::Keep,
+                priority: keel_core::Patch::Set(priority),
+            },
+        );
+    }
+
+    /// The priority of each imported item, in the order of the rows of the file.
+    fn priorities(core: &Core, done: &keel_core::CsvImported) -> Vec<Option<Priority>> {
+        let mut items = done.items.clone();
+        items.sort_by_key(|item| item.row);
+        items
+            .iter()
+            .map(|item| crate::common::item(core, item.id).priority)
+            .collect()
+    }
+
+    #[test]
+    fn a_round_trip_into_an_empty_project_keeps_priorities() {
+        let tmp = TempDir::new();
+        let (mut core, keel) = home(&tmp.path("ws"));
+        // A field of the same name as the column, which only its place tells apart.
+        let own = new_field(&mut core, keel, "priority", FieldType::Text, &[]);
+        let all = [
+            Some(Priority::Low),
+            None,
+            Some(Priority::Medium),
+            Some(Priority::High),
+            Some(Priority::Urgent),
+        ];
+        for priority in all {
+            let task = new_item(&mut core, NodeKind::Task, keel, "Task");
+            if let Some(priority) = priority {
+                set_priority(&mut core, task, priority);
+            }
+            run(
+                &mut core,
+                Command::SetFieldValue {
+                    item: task,
+                    field: own,
+                    value: Some(json!("the field's")),
+                },
+            );
+        }
+        let copy = new_project(&mut core, "Copy", "COPY");
+        run(
+            &mut core,
+            Command::EnableFieldForProject {
+                field: own,
+                project: copy,
+            },
+        );
+        let csv = core.export_csv(keel).unwrap();
+
+        let done = import(&mut core, copy, &csv);
+
+        assert_eq!(priorities(&core, &done), all);
+        for item in &done.items {
+            assert_eq!(
+                crate::common::item(&core, item.id).field_values[&own]["value"],
+                "the field's"
+            );
+        }
+        assert_eq!(exported(&core, copy), exported(&core, keel));
+    }
+
+    #[test]
+    fn an_export_from_before_the_priority_column_still_imports() {
+        let tmp = TempDir::new();
+        let (mut core, keel) = home(&tmp.path("ws"));
+        // Fields named like fixed columns, the first of them where the priority column is not.
+        let own_priority = new_field(&mut core, keel, "priority", FieldType::Text, &[]);
+        let own_title = new_field(&mut core, keel, "title", FieldType::Text, &[]);
+        let time = "2025-10-09T08:53:20.007Z";
+        let csv = format!(
+            "\u{feff}key,title,type,parent,status,assignees,start,due,priority,title,description,\
+             created_at,updated_at\r\n\
+             KEEL-1,Launch,epic,,To do,,,,,,Soon,{time},{time}\r\n\
+             KEEL-2,Write docs,task,KEEL-1,In progress,Bea; Ada,2026-12-01,2026-12-24,P1,Sub,\
+             All of it,{time},{time}\r\n"
+        );
+
+        let planned = plan(&core, keel, &csv);
+        assert_eq!(planned.problems, []);
+        assert_eq!(planned.ignored_columns, ["created_at", "updated_at"]);
+        let done = core.apply_csv_import(&author(1), &planned).unwrap();
+
+        assert_eq!(priorities(&core, &done), [None, None]);
+        let task = crate::common::item(&core, done.items[1].id);
+        assert_eq!(task.title, "Write docs");
+        assert_eq!(task.status, Some(status(&core, "In progress")));
+        assert_eq!(task.assignees.len(), 2);
+        assert_eq!(task.due_date, Some("2026-12-24".parse().unwrap()));
+        assert_eq!(task.field_values[&own_priority]["value"], "P1");
+        assert_eq!(task.field_values[&own_title]["value"], "Sub");
+    }
+
+    #[test]
+    fn a_priority_is_read_ignoring_case_and_an_unknown_one_is_a_problem() {
+        let tmp = TempDir::new();
+        let (mut core, keel) = home(&tmp.path("ws"));
+        let version = core.version().unwrap();
+
+        let planned = plan(&core, keel, "title,priority\na,P1\nb,high\nc,'=1\nd,none\n");
+
+        let reason = |cell: &str| format!("{cell} is not low, medium, high or urgent");
+        assert_eq!(
+            planned.problems,
+            [
+                problem(2, "priority", &reason("\"P1\"")),
+                problem(4, "priority", &reason("\"=1\"")),
+                problem(5, "priority", &reason("\"none\"")),
+            ]
+        );
+        assert!(matches!(
+            core.apply_csv_import(&author(1), &planned),
+            Err(KeelError::Validation(ValidationError::ImportProblems(3)))
+        ));
+        assert_eq!(core.version().unwrap(), version);
+
+        let done = import(
+            &mut core,
+            keel,
+            "title,Priority\na, Urgent \nb,LOW\nc,\nd,  \n",
+        );
+        assert_eq!(
+            priorities(&core, &done),
+            [Some(Priority::Urgent), Some(Priority::Low), None, None]
+        );
+    }
+
+    #[test]
+    fn the_plan_lists_the_priority_each_row_will_be_created_with() {
+        let tmp = TempDir::new();
+        let (mut core, keel) = home(&tmp.path("ws"));
+        let csv = "key,title,type,priority,parent\n\
+                   b,Child,subtask, HIGH ,a\n\
+                   a,Parent,task,urgent,\n\
+                   c,None,,,\n";
+
+        let planned = plan(&core, keel, csv);
+
+        assert_eq!(planned.problems, []);
+        let listed: Vec<_> = planned.rows.iter().map(|row| row.priority).collect();
+        assert_eq!(listed, [Some(Priority::High), Some(Priority::Urgent), None]);
+        let wire = serde_json::to_value(&planned).unwrap();
+        assert_eq!(wire["rows"][0]["priority"], "high");
+        assert_eq!(wire["rows"][2]["priority"], json!(null));
+        let done = core.apply_csv_import(&author(1), &planned).unwrap();
+        assert_eq!(priorities(&core, &done), listed);
+
+        let unread = plan(&core, keel, "title,priority\nA,P1\n");
+        assert_eq!(unread.rows[0].priority, None);
+    }
+
+    #[test]
+    fn map_reads_leaves_out_and_tells_apart_the_priority_column() {
+        let tmp = TempDir::new();
+        let (mut core, keel) = home(&tmp.path("ws"));
+        let own = new_field(&mut core, keel, "priority", FieldType::Text, &[]);
+        let read = |core: &mut Core, csv: &str, map: &[(&str, &str)]| {
+            let planned = plan_with(core, keel, csv, &mapped(map));
+            assert_eq!(planned.problems, [], "{csv} {map:?}");
+            let done = core.apply_csv_import(&author(1), &planned).unwrap();
+            let item = crate::common::item(core, done.items[0].id);
+            let field = item
+                .field_values
+                .get(&own)
+                .map(|value| value["value"].clone());
+            (item.priority, field)
+        };
+
+        // By its name the column is the priority, also when a field is named so.
+        assert_eq!(
+            read(&mut core, "title,priority\nA,high\n", &[]),
+            (Some(Priority::High), None)
+        );
+        assert_eq!(
+            read(
+                &mut core,
+                "title,priority\nA,high\n",
+                &[("priority", "field:priority")]
+            ),
+            (None, Some(json!("high")))
+        );
+        assert_eq!(
+            read(&mut core, "title,Prio\nA,low\n", &[("Prio", "priority")]),
+            (Some(Priority::Low), None)
+        );
+        assert_eq!(
+            read(&mut core, "title,priority\nA,P1\n", &[("priority", "")]),
+            (None, None)
+        );
     }
 
     #[test]
@@ -654,9 +864,69 @@ mod import_csv {
             [CsvProblem {
                 row: 1,
                 column: None,
-                reason: "no column is the title; name one with --map \"<column>=title\"".to_owned(),
+                reason: "no column is the title".to_owned(),
+                fault: Some(CsvFault::NoTitle),
             }]
         );
+    }
+
+    #[test]
+    fn a_target_that_names_two_fields_says_so_and_leaves_the_remedy_to_the_client() {
+        // Two fields of one name are what a merge of two copies can produce; a command refuses
+        // the second.
+        let tmp = TempDir::new();
+        let (a_dir, b_dir) = (tmp.path("a"), tmp.path("b"));
+        let (base, keel) = home(&a_dir);
+        drop(base);
+        copy_dir(&a_dir, &b_dir);
+        let mut core = Core::open(&a_dir, config(1, 11)).unwrap();
+        // Another author, so that the two copies write as different peers.
+        let mut other = Core::open(&b_dir, config(2, 22)).unwrap();
+        new_field(&mut core, keel, "Points", FieldType::Number, &[]);
+        let twin = Command::CreateField {
+            name: "points".to_owned(),
+            field_type: FieldType::Number,
+            options: Vec::new(),
+        };
+        let made = other.execute(&author(2), twin).unwrap();
+        let twin = created(&made, |entity| match entity {
+            ChangedEntity::Field(id) => Some(*id),
+            _ => None,
+        });
+        let updates = other
+            .export_updates_since(&core.version().unwrap())
+            .unwrap();
+        core.import_updates(&updates).unwrap();
+        run(
+            &mut core,
+            Command::EnableFieldForProject {
+                field: twin,
+                project: keel,
+            },
+        );
+
+        for target in ["Points", "field:Points"] {
+            let planned = plan_with(
+                &core,
+                keel,
+                "title,Effort\nA,1\n",
+                &mapped(&[("Effort", target)]),
+            );
+
+            assert_eq!(
+                planned.problems,
+                [faulted(
+                    1,
+                    "Effort",
+                    CsvFault::AmbiguousField,
+                    &format!(
+                        "more than one field of the project is named \"{}\"",
+                        target.trim_start_matches("field:")
+                    )
+                )],
+                "{target}"
+            );
+        }
     }
 
     fn mapping(column: &str, target: &str) -> CsvColumnMapping {
@@ -728,11 +998,11 @@ mod import_csv {
 
         assert_eq!(
             planned.problems,
-            [problem(
+            [faulted(
                 1,
                 "Title",
-                "the import needs a title and this column is ignored; read it, or name another \
-                 with --map \"<column>=title\""
+                CsvFault::TitleIgnored,
+                "the import needs a title and this column is ignored"
             )]
         );
         assert_eq!(planned.rows[0].title, "");
@@ -797,10 +1067,11 @@ mod import_csv {
         assert_eq!(
             planned.problems,
             [
-                problem(
+                faulted(
                     1,
                     "status",
-                    "more than one column is named \"status\", so --map cannot tell them apart"
+                    CsvFault::AmbiguousColumn,
+                    "more than one column is named \"status\""
                 ),
                 problem(1, "Nothing", "the file has no column \"Nothing\""),
                 problem(1, "title", "the column is mapped twice"),
@@ -921,6 +1192,7 @@ mod import_csv {
                 fixed("type"),
                 fixed("parent"),
                 ignored("status"),
+                fixed("priority"),
                 fixed("assignees"),
                 fixed("start"),
                 fixed("due"),
@@ -999,27 +1271,28 @@ mod import_csv {
         // A name alone does not reach either of the two.
         assert_eq!(
             plan_with(&core, keel, &csv, &mapped(&[("status", "")])).problems,
-            [problem(
+            [faulted(
                 1,
                 "status",
-                "more than one column is named \"status\", so --map cannot tell them apart"
+                CsvFault::AmbiguousColumn,
+                "more than one column is named \"status\""
             )]
         );
 
-        let without_field = plan_with(&core, keel, &csv, &mapped_at(&[at(8, "status", "")]));
+        let without_field = plan_with(&core, keel, &csv, &mapped_at(&[at(9, "status", "")]));
 
         assert_eq!(without_field.problems, []);
         assert_eq!(without_field.rows[0].status.as_deref(), Some("Done"));
         assert_eq!(without_field.rows[0].fields, []);
         assert_eq!(without_field.columns[4].kind, CsvColumnKind::Fixed);
-        assert_eq!(without_field.columns[8].kind, CsvColumnKind::Ignored);
+        assert_eq!(without_field.columns[9].kind, CsvColumnKind::Ignored);
 
         let without_status = plan_with(&core, keel, &csv, &mapped_at(&[at(4, "status", "")]));
 
         assert_eq!(without_status.problems, []);
         assert_eq!(without_status.rows[0].status, None);
         assert_eq!(without_status.columns[4].kind, CsvColumnKind::Ignored);
-        assert_eq!(without_status.columns[8].field, Some(own));
+        assert_eq!(without_status.columns[9].field, Some(own));
         let done = core.apply_csv_import(&author(1), &without_status).unwrap();
         let item = crate::common::item(&core, done.items[0].id);
         assert_eq!(item.status, Some(status(&core, "To do")));
@@ -1403,6 +1676,7 @@ mod import_csv {
                     row: 15,
                     column: None,
                     reason: "the row has 5 cells and the header has 4".to_owned(),
+                    fault: None,
                 },
             ]
         );
@@ -2016,7 +2290,8 @@ mod import_csv {
             value["rows"][0],
             json!({
                 "row": 2, "type": "epic", "title": "A", "parent": null, "status": "Done",
-                "assignees": ["Bea"], "start_date": null, "due_date": "2026-12-31",
+                "priority": null, "assignees": ["Bea"], "start_date": null,
+                "due_date": "2026-12-31",
                 "fields": [], "description": "Text",
             })
         );

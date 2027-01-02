@@ -99,8 +99,12 @@ for "app not running"; both A and B are far inside the targets.
 - Concurrent writers on one machine are normal: domain-invariant conflicts become visible locally and
   are handled by merge normalization (#35); the multi-peer merge path that sync needs is exercised
   from the start.
-- Every open process holds the workspace lock shared, so a compactor that holds it exclusively knows
-  that no other local process is running ([ADR-0014](0014-persistence-on-disk.md)).
+- Every open process holds the workspace lock shared, except one that stands aside because it cannot
+  write the document for its schema version (held back by an older writer, or read-only on a newer
+  document): it holds no share of `workspace.lock` between calls, holds `held-back.lock` and writes
+  nothing. So a compactor that holds the workspace lock exclusively knows that no other local
+  process that could write has the workspace open
+  ([ADR-0014](0014-persistence-on-disk.md), point 7).
 - Peer ids are never shared by two running processes, and never by two persons (ADR-0005). A
   workspace accumulates one peer id per person, per client kind and per process of that pair that
   ran at the same time; the count grows with how many processes of one pair overlapped, not with

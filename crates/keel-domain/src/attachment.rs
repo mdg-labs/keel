@@ -1,5 +1,7 @@
-//! The reference a node keeps to a content-addressed attachment (ADR-0005, rule 6). The blob
-//! store and the commands that fill it come later; this is the type only.
+//! The reference a node keeps to a content-addressed attachment (ADR-0005, rule 6); this is the
+//! type only. The blob store is in `keel-store` (`Store::store_blob`). `keel-core` puts content
+//! in it with `Core::store_blob` and writes the references with the commands `AddAttachment` and
+//! `RemoveAttachment`.
 
 use std::fmt;
 use std::str::FromStr;

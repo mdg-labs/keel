@@ -2115,25 +2115,23 @@ mod normalize {
         let dir = tmp.path("ws");
         let mut base = create(&dir);
         let keel = keel(&mut base);
-        let epic = make(&mut base, NodeKind::Epic, keel, "Epic");
-        let mut orphan = item(&base, epic);
-        orphan.id = SeededIdSource::new(77).next_id();
         drop(base);
-        // An epic at the root of the tree, under no project.
-        let orphan_id = orphan.id;
+        // A project that names no workflow.
         write_raw(&dir, 1, move |doc| {
-            doc.create_node(&orphan, None, Position::Last)
+            let mut node = doc.get_node(keel)?.unwrap();
+            node.workflow = None;
+            doc.put_node_fields(&node)
         });
         let core = Core::open(&dir, config(1, 5)).unwrap();
         assert_eq!(
             core.normalization().unhandled,
-            [Violation::NotInProject { node: orphan_id }]
+            [Violation::ProjectWithoutWorkflow { project: keel }]
         );
         assert!(core.normalization().settled);
         assert_eq!(core.normalization().commits, 0);
         assert_eq!(
             violations(&core, Handling::Unhandled),
-            [Violation::NotInProject { node: orphan_id }]
+            [Violation::ProjectWithoutWorkflow { project: keel }]
         );
     }
 

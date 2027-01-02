@@ -23,9 +23,14 @@
 //! second lookup: items, projects and history entries with the names of their status, people,
 //! fields and parents next to the IDs; see the `readable` module's rules and the reads it makes.
 //!
+//! [`Core::store_blob`] puts a file's content in the workspace's attachment store, which
+//! [`Command::AddAttachment`] then refers to, and [`Core::open_attachment`] reads it back.
+//!
 //! [`Core::backup`] writes a whole workspace, history and attachments included, to one file, and
 //! [`restore`] makes a workspace of a data folder from such a file. A restore writes the data
 //! folder, not a document: it is no [`Command`], makes no commit and records no author.
+//! [`lies_in_workspace`] says whether a path a client is to write a file to is in a workspace
+//! folder, by the rule a backup refuses its destination by.
 //!
 //! [`Core::export_json`] reads a workspace, or one project, as the documented, versioned JSON
 //! other tools read (`docs/export-format.md`), and [`Core::export_csv`] a project's items as a
@@ -160,13 +165,14 @@ pub mod test_support;
 
 pub use agent::AgentIdentity;
 pub use commands::{
-    Command, NewPerson, NewStatus, Patch, Place, RestoreOptions, RestoreReport, WorkspaceSummary,
-    choose_workspace, default_data_dir, default_data_dir_with, list_workspaces, restore,
-    restore_hooked,
+    Command, MAX_ATTACHMENT_BYTES, NewPerson, NewStatus, Patch, Place, RestoreOptions,
+    RestoreReport, StoredBlob, WorkspaceSummary, choose_workspace, default_data_dir,
+    default_data_dir_with, list_workspaces, resolve_attachment, restore, restore_hooked,
 };
 pub use config::{CompactionPolicy, CoreConfig, PeerIdSource, PeerPolicy, SeededPeerIds};
 pub use core::{
-    BackupEntry, BackupOptions, BackupReport, Core, Executed, Imported, LocalChanges, LogDamage,
+    AttachmentContent, BackupEntry, BackupOptions, BackupReport, Core, Executed, Imported,
+    LocalChanges, LogDamage, UnreadableRow,
 };
 pub use error::{Candidate, Candidates, KeelError, MAX_CANDIDATES, ResolveKind, ValidationError};
 pub use event::{
@@ -175,7 +181,7 @@ pub use event::{
 pub use export::{Export, ExportScope};
 pub use hazard::{SyncProvider, SyncedFolder, synced_folder_hazard, synced_folder_hazard_with};
 pub use import::{
-    CsvColumnKind, CsvColumnMapping, CsvDelimiter, CsvImportColumn, CsvImportField,
+    CsvColumnKind, CsvColumnMapping, CsvDelimiter, CsvFault, CsvImportColumn, CsvImportField,
     CsvImportOptions, CsvImportParent, CsvImportPlan, CsvImportRow, CsvImported, CsvImportedItem,
     CsvPositionMapping, CsvProblem, MAX_IMPORT_BYTES, MAX_IMPORT_COLUMNS, MAX_IMPORT_ROWS,
 };
@@ -195,6 +201,7 @@ pub use resolve::{
     resolve_project, resolve_status, resolve_view, resolve_workflow,
 };
 
+pub use keel_domain::{AttachmentRef, Sha256Error, Sha256Hex};
 pub use keel_domain::{
     Attribution, Audit, AuthorContext, AuthorKind, Client, Clock, CommandId, Compare, Completeness,
     Conversion, CustomOp, DEFAULT_PAGE_LIMIT, DateError, DateFilter, Direction, DropReason,
@@ -221,6 +228,26 @@ pub use keel_domain::{
     UnreadableDependency, check_ends,
 };
 pub use keel_domain::{Handling, Marker, NamedEntity, Violation, fallback_status_among};
+
+/// Whether the file `dest` is in the workspace folder `workspace`, where a client writes no
+/// file: it could replace one of the workspace's own. [`Core::backup`] refuses its destination by
+/// this rule. The folder is told by what it is on disk and not by how the path is spelled, so
+/// `..`, a relative path, another case on Windows, a folder that does not exist yet and a link or
+/// junction that leads into the folder are all recognised, as is a network share or mapped drive
+/// whose server reports the disk's own volume and file numbers, as Windows does for a share of a
+/// local drive. A share or mount that reports numbers of its own is not recognised, nor is one
+/// that starts at a folder below the workspace folder and so has no way up to it.
+///
+/// # Errors
+///
+/// When the workspace folder, `dest` or a folder above it cannot be looked at: the caller then
+/// writes nothing.
+pub fn lies_in_workspace(
+    workspace: &std::path::Path,
+    dest: &std::path::Path,
+) -> std::io::Result<bool> {
+    keel_store::Store::lies_in_workspace(workspace, dest)
+}
 
 /// The name of this build's index file in a workspace folder.
 #[must_use]

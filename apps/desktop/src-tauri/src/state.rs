@@ -40,11 +40,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use keel_core::{
-    AuthorContext, BackupOptions, BackupReport, Client, Command, Core, CoreConfig,
-    CsvImportOptions, CsvImportPlan, CsvImported, EntityId, Executed, Export, ExportScope,
-    IdSource, IdSourceExt, KeelError, LogDamage, NewPerson, NodeId, Person, PersonId, PersonKind,
-    Query, QueryResult, RestoreOptions, RestoreReport, SYSTEM_PERSON, Subscription, SystemIdSource,
-    Workspace, WorkspaceId, WorkspaceSummary, list_workspaces, restore,
+    AttachmentContent, AuthorContext, BackupOptions, BackupReport, Client, Command, Core,
+    CoreConfig, CsvImportOptions, CsvImportPlan, CsvImported, EntityId, Executed, Export,
+    ExportScope, IdSource, IdSourceExt, KeelError, LogDamage, NewPerson, NodeId, Person, PersonId,
+    PersonKind, Query, QueryResult, RestoreOptions, RestoreReport, SYSTEM_PERSON, Sha256Hex,
+    Subscription, SystemIdSource, Workspace, WorkspaceId, WorkspaceSummary, list_workspaces,
+    restore,
 };
 use uuid::Uuid;
 
@@ -143,6 +144,33 @@ impl Session {
         })
     }
 
+    /// Why the app cannot show the workspace, when it is read from an older snapshot, past one
+    /// that was passed over, and that older state lacks the workspace or the person the app acts
+    /// as: a core that reads its folder again after a failed write ends up there. `None` when the
+    /// workspace can be shown.
+    fn cannot_show(&self, core: &Core) -> Option<CommandError> {
+        let notice = core.damaged_snapshot_notice()?;
+        let workspace = matches!(
+            core.query(&Query::Workspace),
+            Ok(QueryResult::Workspace(Some(_)))
+        );
+        let person = matches!(
+            core.query(&Query::ListPeople { include_deleted: true }),
+            Ok(QueryResult::People(people))
+                if people.iter().any(|person| person.id == self.author.person)
+        );
+        (!(workspace && person)).then(|| damaged_snapshot_error(&self.dir, &notice))
+    }
+
+    /// Whether opening the workspace again could not change what it shows: it can answer, and
+    /// what it answers is a workspace the app can show.
+    fn is_working(&self) -> bool {
+        self.is_usable()
+            && self
+                .core()
+                .is_ok_and(|core| self.cannot_show(&core).is_none())
+    }
+
     /// Whether the core can still answer: false once a failed write the core could not recover
     /// from has closed it, or a command panicked while holding it.
     fn is_usable(&self) -> bool {
@@ -151,12 +179,14 @@ impl Session {
 
     /// The error `error` of a call as the UI is told it: `workspace_closed` when the core can no
     /// longer answer, so that the UI offers to open the workspace again, the error's own kind
-    /// otherwise.
+    /// otherwise. A recovered write keeps its kind whatever became of the core since: the command
+    /// was made, and the next call says that the workspace is closed.
     pub fn classify(&self, error: KeelError) -> CommandError {
-        if self.is_usable() {
+        if matches!(error, KeelError::Recovered { .. }) || self.is_usable() {
             error.into()
         } else {
             CommandError::WorkspaceClosed {
+                outcome_unknown: matches!(error, KeelError::OutcomeUnknown(_)),
                 message: error.to_string(),
             }
         }
@@ -201,6 +231,27 @@ impl Session {
     /// Answers `query`.
     pub fn query(&self, query: &Query) -> Result<QueryResult, KeelError> {
         self.core()?.query(query)
+    }
+
+    /// Stores the file at `path` and attaches it to `node` as the app's author. The core is held
+    /// for both writes, so no other call of the app comes between them.
+    pub fn attach(&self, node: NodeId, path: &Path) -> Result<Executed, KeelError> {
+        let mut core = self.core()?;
+        let blob = core.store_blob(path)?;
+        core.execute(
+            &self.author,
+            Command::AddAttachment {
+                node,
+                sha256: blob.sha256,
+                file_name: blob.file_name,
+                media_type: blob.media_type,
+            },
+        )
+    }
+
+    /// What `Core::open_attachment` gives.
+    pub fn open_attachment(&self, sha256: &Sha256Hex) -> Result<AttachmentContent, KeelError> {
+        self.core()?.open_attachment(sha256)
     }
 
     /// The place of the previewed CSV import. A plan that runs holds it until it is kept.
@@ -256,13 +307,16 @@ impl Session {
                 document_only: false,
             },
         )?;
-        let newer = core.is_read_only() && core.older_writer().is_none();
+        let newer = core.is_newer_document();
         Ok((report, newer))
     }
 
     /// The workspace, the person the app acts as and whether commands are refused.
     pub fn info(&self) -> Result<WorkspaceInfo, CommandError> {
         let core = self.core()?;
+        if let Some(why) = self.cannot_show(&core) {
+            return Err(why);
+        }
         let workspace = workspace_of(&core)?;
         let QueryResult::People(people) = core.query(&Query::ListPeople {
             include_deleted: true,
@@ -282,6 +336,7 @@ impl Session {
             person,
             read_only: core.is_read_only(),
             older_writer: core.older_writer(),
+            damaged_snapshot: core.damaged_snapshot_notice(),
         })
     }
 
@@ -289,12 +344,16 @@ impl Session {
     /// read-only.
     pub fn summary(&self) -> Result<WorkspaceSummary, CommandError> {
         let core = self.core()?;
+        if let Some(why) = self.cannot_show(&core) {
+            return Err(why);
+        }
         let workspace = workspace_of(&core)?;
         Ok(WorkspaceSummary {
             id: Some(workspace.id),
             dir: self.dir.clone(),
             name: Some(workspace.name),
             read_only: core.is_read_only(),
+            damaged_snapshot: core.damaged_snapshot_notice(),
             problem: None,
         })
     }
@@ -585,9 +644,10 @@ impl AppState {
         Ok(session)
     }
 
-    /// Runs the start again when it has failed, or when the open workspace is closed: a failed
+    /// Runs the start again when it has failed, when the open workspace is closed (a failed
     /// write the core could not recover from leaves it answering every call with an error, and
-    /// only opening the workspace anew helps. The command that failed is not run again. Does
+    /// only opening the workspace anew helps), or when the app cannot show it (see
+    /// `Session::cannot_show`). The command that failed is not run again. Does
     /// nothing in any other state, so a workspace that works stays open, and of several retries
     /// at once one runs and the others find it done (and then wait for it in
     /// [`session`](Self::session)).
@@ -607,7 +667,7 @@ impl AppState {
         };
         // Asked without the phase lock held: a command that is running holds the core, and
         // everyone who wants the session would wait behind it.
-        if seen.as_ref().is_some_and(|session| session.is_usable()) {
+        if seen.as_ref().is_some_and(|session| session.is_working()) {
             return;
         }
         let replaced = {
@@ -667,14 +727,14 @@ impl AppState {
     /// fails, the open workspace stays open and usable. When starting had failed, there is none
     /// to keep and a successful open makes `id` the open workspace.
     ///
-    /// Asking for the open workspace changes nothing, unless a failure closed it: it is then
-    /// opened again, as [`retry`](Self::retry) does.
+    /// Asking for the open workspace changes nothing, unless a failure closed it or left the app
+    /// unable to show it: it is then opened again, as [`retry`](Self::retry) does.
     pub fn open_workspace(&self, id: WorkspaceId) -> Result<WorkspaceInfo, CommandError> {
         let _one_change = self.changing();
         let current = self.open_session();
         let reopen = match &current {
             Some(open) if open.workspace_id() == id => {
-                if open.is_usable() {
+                if open.is_working() {
                     return open.info();
                 }
                 true
@@ -715,13 +775,16 @@ impl AppState {
     }
 
     /// Creates a workspace named `name` in a new folder of the data directory and gives its
-    /// summary. Its first person is made from the app person of the open workspace; when starting
-    /// failed and none is open, there is no such person, and it is the one a first start creates
-    /// ("Me", without an email). The open workspace, if any, stays open.
+    /// summary. Its first person is made from the app person of the open workspace. When starting
+    /// failed and none is open, a failure closed the open one, or the app cannot show it (see
+    /// `Session::cannot_show`), there is no such person to take over, and it is the one a first
+    /// start creates ("Me", without an email). The open workspace, if any, is left as it is.
     pub fn create_workspace(&self, name: &str) -> Result<WorkspaceSummary, CommandError> {
         match self.session() {
-            Ok(session) => self.create_workspace_for(session.info()?.person, name),
-            Err(_) => self.create_workspace_with(&default_first_person(), name),
+            Ok(session) if session.is_working() => {
+                self.create_workspace_for(session.info()?.person, name)
+            }
+            _ => self.create_workspace_with(&default_first_person(), name),
         }
     }
 
@@ -1097,11 +1160,14 @@ fn unfinished_creation(workspaces: &Path) -> Result<Option<PathBuf>, CommandErro
 /// system identity, which owns migrations and merge normalization anyway and runs no command, to
 /// read the people, and then again as the person the app acts as.
 ///
-/// The person is the first live human, in the order the core lists people (creation order). A
-/// workspace whose humans are all deleted still opens: the app then acts as the deleted human
-/// [`most_recently_deleted_human`] picks, so that the person can be restored, and the core does
-/// not refuse the commands of a deleted author. A workspace with no human at all, live or
-/// deleted, does not open.
+/// The person is the first live human in the order the core lists people (ID order), that is, the
+/// live human with the lowest ID. A workspace whose humans are all deleted still opens: the app
+/// then acts as the deleted human [`most_recently_deleted_human`] picks, so that the person can
+/// be restored, and the core does not refuse the commands of a deleted author. A workspace with
+/// no human at all, live or deleted, does not open. That is also the case after an open that fell
+/// back past a damaged snapshot to an older one that holds no person yet (the one a creation
+/// writes holds neither a person nor the workspace row, which one commit adds): the error then
+/// has the core's notice of the damaged file and how to restore a backup.
 fn open_existing(dir: &Path) -> Result<(Session, Subscription), CommandError> {
     let person = {
         let reader = Core::open(
@@ -1111,8 +1177,12 @@ fn open_existing(dir: &Path) -> Result<(Session, Subscription), CommandError> {
         let live = list_people(&reader, false)?;
         match first_live_human(&live) {
             Some(person) => person,
-            None => most_recently_deleted_human(&list_people(&reader, true)?)
-                .ok_or_else(|| no_human_error(dir))?,
+            None => most_recently_deleted_human(&list_people(&reader, true)?).ok_or_else(|| {
+                match reader.damaged_snapshot_notice() {
+                    Some(notice) => damaged_snapshot_error(dir, &notice),
+                    None => no_human_error(dir),
+                }
+            })?,
         }
     };
     let author = AuthorContext::new(person, Client::App);
@@ -1159,6 +1229,19 @@ fn no_human_error(dir: &Path) -> CommandError {
     CommandError::Startup {
         message: format!(
             "the workspace {} has no human person the app could act as",
+            dir.display()
+        ),
+    }
+}
+
+/// The error for a workspace that was read from an older snapshot, past a damaged one, whose
+/// state holds no person: the app cannot show it, so `notice` is all the person gets to see.
+fn damaged_snapshot_error(dir: &Path, notice: &str) -> CommandError {
+    CommandError::Startup {
+        message: format!(
+            "the app cannot show the workspace {}, as its older state holds no person to act as: \
+             {notice}. Choose \"Restore from a backup…\", or run \
+             `keel workspace restore <backup file> --set-aside-existing`",
             dir.display()
         ),
     }
@@ -1509,6 +1592,7 @@ mod tests {
             person,
             read_only,
             older_writer,
+            damaged_snapshot,
         } = session.info().unwrap();
         assert_eq!(workspace.name, DEFAULT_WORKSPACE_NAME);
         assert_eq!(person.display_name, DEFAULT_PERSON_NAME);
@@ -1517,6 +1601,7 @@ mod tests {
         assert_eq!(session.author().client, Client::App);
         assert!(!read_only);
         assert_eq!(older_writer, None);
+        assert_eq!(damaged_snapshot, None);
     }
 
     #[test]

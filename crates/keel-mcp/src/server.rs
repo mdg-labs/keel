@@ -86,10 +86,13 @@
 //!   author, or could not make them): the call carries a note once. The answer is read after the
 //!   repair.
 //! * **The workspace is read-only** (a newer Keel migrated it, whether before the server opened
-//!   it or while it ran, or an older Keel had it open for writing when the server opened it with
-//!   migrations pending): the answers of the read tools are those of what this version
-//!   understands, every write tool answers the core's `read_only` error, and every answer
-//!   carries a note that says so while it holds.
+//!   it or while it ran; an older Keel had it open for writing when the server opened it with
+//!   migrations pending; or its newest snapshot is damaged or of another workspace and it was
+//!   opened from an older one, when the server started or when it read the workspace again): the answers of the read tools
+//!   are those of what this version understands and loaded, every write tool answers the core's
+//!   `read_only` error, and every answer carries a note that says so while it holds. For a
+//!   passed-over snapshot the note names the file and says that changes made after the older one
+//!   may be missing.
 //!
 //! A note is a text block after the answer's JSON in the `content` of the result
 //! (`note: ...`); the structured content stays the answer of the tool.
@@ -114,7 +117,8 @@
 //!   does none of this;
 //! * a call that takes in other processes' changes repairs, and rewrites the register, the same
 //!   way ([`Core::take_in_local_changes`]);
-//! * a workspace of a newer Keel, or one an older Keel holds back from being migrated, is opened
+//! * a workspace of a newer Keel, one an older Keel holds back from being migrated, or one
+//!   whose newest snapshot is damaged or of another workspace while an older one loads, is opened
 //!   read-only, and nothing is written.
 //!
 //! Only the repairs are reported (a note on the call, or on standard error at the open); a
@@ -128,20 +132,23 @@
 //! 8 MiB (ADR-0014, point 4), and a compaction that cannot run or fails never fails the command
 //! (its result is not part of the command's). What it costs here: a compaction needs the
 //! workspace lock exclusively, which fails while any other process has the workspace open (the
-//! usual case, with the app running). Every call can make the attempt, a read too: the core
-//! checks whether the log is due after every command and after taking in other processes'
-//! changes, and the records it took in count towards the threshold, so with the app writing more
-//! calls pay than the server's own writes would bring. An attempt waits up to 250 ms for the
-//! lock, so that call and the calls behind it answer that much later; a compaction that loses the
-//! lock in the gap between its work and taking its share back can wait up to 5 s for it. A
-//! refused attempt is repeated after the log has grown by a quarter of the record threshold. A
-//! process that opens the workspace while a compaction runs waits for it (up to 2 s). With the
-//! server alone on the workspace the attempt succeeds and the log stays short. The `keel`
-//! command, which runs once and ends, never compacts, since it would pay the wait on every call.
+//! usual case, with the app running), but for one that stands aside: a process held back by an
+//! older writer, or read-only on a newer document, holds no share of `workspace.lock` between
+//! calls and holds `held-back.lock` (ADR-0014, point 7). Every call can make the attempt, a read
+//! too: the core checks whether the log is due after every command and after taking in other
+//! processes' changes, and the records it took in count towards the threshold, so with the app
+//! writing more calls pay than the server's own writes would bring. An attempt waits up to
+//! 250 ms for the lock, so that call and the calls behind it answer that much later; a compaction
+//! that loses the lock in the gap between its work and taking its share back can wait up to 5 s
+//! for it. A refused attempt is repeated after the log has grown by a quarter of the record
+//! threshold. A process that opens the workspace while a compaction runs waits for it (up to
+//! 2 s). With the server alone on the workspace the attempt succeeds and the log stays short. The
+//! `keel` command, which runs once and ends, never compacts, since it would pay the wait on
+//! every call.
 //!
 //! A long-lived process that holds the workspace open keeps the app's own compaction waiting
-//! too; the app tries again later. That comes with holding the workspace open and is the same
-//! whatever this server's policy.
+//! too, unless it stands aside; the app tries again later. That comes with holding the workspace
+//! open and is the same whatever this server's policy.
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
@@ -333,7 +340,11 @@ impl Session {
                 damage.peer, damage.segment, damage.offset, damage.detail
             ));
         }
-        if let Some(notice) = self.core.older_writer_notice() {
+        if let Some(notice) = self
+            .core
+            .damaged_snapshot_notice()
+            .or_else(|| self.core.older_writer_notice())
+        {
             notes.push(notice);
         } else if self.core.is_read_only() {
             notes.push(

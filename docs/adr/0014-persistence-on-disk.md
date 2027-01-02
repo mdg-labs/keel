@@ -4,8 +4,10 @@
   library, Loro, by the CRDT library spike; per-peer logs, locks and record format confirmed by the
   process-model spike; torn tails, damage, slot retirement and compaction settled by the M1
   persistence item (#25), which implements them in `crates/keel-store/src/persist/`; crash-safe
-  creation and the bounded lock waits implemented and verified against it; dropping history is
-  open for remote peers)
+  creation and the bounded lock waits implemented and verified against it; an open past a damaged
+  snapshot is read-only (#277), as is one past a snapshot of another workspace (#295); no
+  compaction goes past or removes either (#316); a running core keeps a document the folder no
+  longer gives back (#320); dropping history is open for remote peers)
 - Date: 2026-12-09
 - Settled by: the CRDT library spike (M0, done: [report](../spikes/crdt-library.md)) and the
   process-model spike (M0, done: [report](../spikes/agent-process-model.md)); implemented by the M1
@@ -37,8 +39,12 @@ history grows, and updates remain discrete units that a future relay can carry
                              # the folder is a workspace once it exists (point 8)
      workspace.creating      # instead of workspace.json while a creation is unfinished (point 8)
      workspace.restoring     # beside it while a restore fills the folder (point 12)
-     workspace.lock          # held shared by every open process, exclusively by a compactor
-                             # and by a creation until it has committed (point 8)
+     workspace.lock          # held shared by every open process (one that stands aside: only
+                             # while it reads, point 7), exclusively by a compactor, by an
+                             # open that migrates (point 7), by a restore that sets the folder
+                             # aside (point 12) and by a creation until it has committed (point 8)
+     migration.lock          # held by the one open that is about to migrate (point 7)
+     held-back.lock          # held shared by every process that stands aside (point 7)
      doc/
        snapshot-<n>.bin      # whole-document snapshots; the newest that loads is the base of a load
        updates/
@@ -81,28 +87,43 @@ history grows, and updates remain discrete units that a future relay can carry
    `keel-core`, which executes the commands: after an acknowledged command or import it compacts
    once the log holds `CompactionPolicy::max_records` records (1,000 by default) or `max_bytes`
    bytes of updates (8 MiB by default), as far as the process knows. A compaction that cannot run
-   (another process has the workspace open) or fails never fails the command that triggered it;
-   it is tried again after the log has grown by a quarter of the record threshold. History is kept
-   in the snapshot unless the user explicitly compacts history. The order is what keeps a crash
-   harmless:
+   (another process holds a share of `workspace.lock`) or fails never fails the command that
+   triggered it; it is tried again after the log has grown by a quarter of the record threshold.
+   History is kept in the snapshot unless the user explicitly compacts history. The order is what
+   keeps a crash harmless:
    - It takes `workspace.lock` exclusively. It lets go of its own shared hold first, then waits up
      to `EXCLUSIVE_WAIT` (250 ms) for the other shares to go (point 9). A process that has the
-     workspace open holds a share for as long as it is open, so with another process running the
-     usual outcome is `StoreError::CompactionBusy`, and a later attempt can succeed. It takes its
-     own share back afterwards, waiting up to `RETAKE_WAIT` (5 s); if that fails the store is
-     `Unusable` and the workspace has to be opened again.
+     workspace open holds a share for as long as it is open, unless it stands aside (point 7), so
+     with another process running the usual outcome is `StoreError::CompactionBusy`, and a later
+     attempt can succeed. It takes its own share back afterwards, waiting up to `RETAKE_WAIT`
+     (5 s); if that fails the store is `Unusable` and the workspace has to be opened again. A
+     compaction that met a newer schema takes no share back: the store stands aside.
    - It first imports every record of every log and every valid snapshot of this workspace that is
      newer than the one it loaded from (for example one written by a compaction that ran while
      this process had let go of the lock), because a snapshot written without their changes would
      shadow them. A newer snapshot that cannot be read, or is damaged, fails the compaction,
      since it may hold changes this process lacks: another process's compaction wrote it and
-     removed the segments it holds. A newer snapshot of another workspace is passed over.
+     removed the segments it holds. A newer snapshot of another workspace fails it too (#316):
+     such a file may lie where one of those was, which nothing in the folder can tell. The failed
+     compaction has written no snapshot and removed nothing, so an open that finds the file
+     newest is read-only and says why (point 7)
+     (`a_newer_snapshot_of_another_workspace_fails_the_compaction_and_changes_nothing`).
+     `keel-core` does not fail the command whose acknowledgement triggered the compaction. It
+     opens the workspace again, and with the file newest that open is how its caller is told
+     (`a_command_whose_compaction_meets_another_workspaces_snapshot_leaves_it_and_tells` in
+     `crates/keel-core/tests/damaged_snapshot.rs`). Where that open would not give the whole
+     document back, the core keeps the one it holds (below).
    - It writes the next snapshot (the number above every snapshot file in the folder), reads it
      back and compares its version with the document's. Only then does it delete the segments
      whose records the snapshot holds, the snapshots up to the one it loaded from and the newer
-     ones it merged. It never deletes a newer snapshot it did not merge: a damaged one survives
-     the failed compaction, and one of another workspace survives a successful one
-     (`a_damaged_newer_snapshot_fails_the_compaction_and_changes_nothing`).
+     ones it merged. It never deletes a newer snapshot it did not merge
+     (`a_damaged_newer_snapshot_fails_the_compaction_and_changes_nothing`). No compaction removes
+     a snapshot that is damaged or of another workspace, so also not one that was damaged, or
+     replaced by another workspace's file, after a store loaded it
+     (`a_compaction_keeps_the_snapshot_it_loaded_that_was_damaged_afterwards`,
+     `a_compaction_keeps_the_snapshot_it_loaded_that_another_workspaces_file_replaced`). That
+     store holds what the snapshot held, writes the next one from it and tells nobody, and no
+     later open says anything of a file that lies below the snapshot it loads.
    - A segment stays when it holds an orphaned or unimportable record (point 7), or ends in
      anything but a clean end or an interrupted append with no record inside.
    - A crash at any point leaves either the previous snapshot with every segment, or the new
@@ -145,15 +166,67 @@ history grows, and updates remain discrete units that a future relay can carry
      changes (`an_unreadable_newest_snapshot_fails_the_open_and_loses_nothing`). When no snapshot
      loads, the open fails with `StoreError::NoSnapshot` instead of starting from an empty
      document.
+   - **After a passed-over snapshot the workspace opens read-only (#277, #295).** The compaction
+     that wrote a damaged file removed the segments it holds, so the older snapshot with the logs
+     can lack acknowledged changes. The same holds for a newer snapshot of another workspace: the
+     newest state on disk is not the one loaded, and such a file may lie where a snapshot of this
+     workspace was, which nothing in the folder can tell; a write on the older state would bury
+     that. The open names the file that was passed over (the newest damaged one, and without one
+     the newest of another workspace) and the one it started from and says that changes made after
+     the older one may be missing: the app shows it as its notice (or as
+     the reason it does not open the workspace, below), `keel` and `keel-mcp` print it as a note,
+     and a command is refused with it
+     (`KeelError::DamagedSnapshot`, kind `read_only`). The open writes nothing, like that of a
+     newer document. The rule holds with a migration pending too: none runs and no backup is
+     written, whether or not an older build has the workspace open
+     (`a_damaged_newer_snapshot_opens_read_only_and_migrates_nothing`,
+     `crates/keel-core/tests/damaged_snapshot.rs`).
+     - **The app does not open such a workspace when the older snapshot holds no person.** The
+       snapshot a creation writes holds neither a person nor the workspace row (one commit adds
+       both), so this is the state after a damaged first compaction whose log segments are gone.
+       The app acts as a person of the workspace and there is none: its start fails with the
+       notice, the folder and how to restore a backup, "Restore from a backup…" or
+       `keel workspace restore <file> --set-aside-existing`
+       (`a_start_past_a_damaged_first_compaction_says_so_and_how_to_restore`,
+       `apps/desktop/src-tauri/src/commands.rs`), and so does a switch to the workspace, which
+       opens it the same way. `keel` and `keel-mcp` act as agents, so they open it read-only as
+       any other and print the note.
+     - **Why not writable.** A write would be made on a state the person does not know to be
+       older. It takes a free peer slot and continues the operation counters from what the
+       document holds, so for a peer whose later operations are only in the damaged file the new
+       changes would get the IDs of lost ones ("A log is never cut", below), and the two could not
+       be brought together again if the file were recovered. Reading and exporting work.
+     - **The damaged file is never deleted or overwritten**, nor is one of another workspace. A
+       read-only open writes nothing, a new snapshot takes a number above every file, a
+       compaction fails on a newer snapshot that is damaged or of another workspace, and no
+       compaction removes either: a store that loaded a snapshot before the file became one holds
+       its content, writes the next snapshot from it and keeps the file (point 4).
+     - **The way back** is the restore of a backup (point 12), which sets the folder aside with
+       the passed-over file in it. A backup of a workspace that fell back past a damaged snapshot
+       fails (point 10). One past a snapshot of another workspace succeeds and holds the state
+       that was loaded, so restoring it with the folder set aside gives a writable workspace of
+       that state (`a_newest_snapshot_of_another_workspace_is_told_like_a_damaged_one`).
+     - **The listing of workspaces says it too.** The look at a folder that opens nothing
+       (`peek_workspace`) passes over the same snapshots by the same rule, so `keel workspace
+       list`, the workspaces `keel` and `keel-mcp` name when one cannot be chosen, and the app's
+       list mark the workspace read-only and carry the same text. Its name is the older state's
+       and is missing after a damaged first compaction. So while such a workspace is listed, a
+       name that no workspace has is refused with `ValidationError::WorkspaceNameUnknown`, not as
+       no match: the name may be among what is missing, and the ID chooses the workspace. An app
+       that is already running and reads the folder again, onto an older state without the
+       workspace or the person it acts as, answers with the reason as a failed start does, and a
+       retry opens the workspace again
+       (`a_running_app_that_reads_back_an_empty_older_state_answers_with_the_damaged_snapshot`).
    - **A newer schema opens read-only and writes nothing.** The schema version in the document
      (the highest of the `meta.schema_version` register and the `meta.schema_versions` set, see
      ADR-0005) decides what the rest of the open does: a document newer than this client understands is
      opened read-only, without a peer slot, a log segment, a removed temporary file or a
-     compaction. That is why the logs are read once before a slot is taken. The workspace lock is
-     shared, so another process can migrate the document between that read and the second read a
-     writing open makes with its slot held; the open checks the version again after the second
-     read and opens read-only, creating no segment and running no migration, but the temporary
-     file removal and the slot allocation it did before are not undone: the slot is a peer
+     compaction. The one file it can add is the empty `held-back.lock` (below). That is why the
+     logs are read once before a slot is taken. The workspace lock is
+     shared, so another process can write a newer schema between that read and the second read a
+     writing open makes with its slot held (point 7 keeps a migration of this build out); the open
+     checks the version again after the second read and opens read-only, creating no segment and
+     running no migration, but the temporary file removal and the slot allocation it did before are not undone: the slot is a peer
      directory with no segment, and its lock is let go
      (`a_newer_schema_that_appears_after_the_slot_is_taken_opens_read_only`, a unit test in
      `crates/keel-store/src/persist/mod.rs`). A read-only open never rewrites a register that a
@@ -165,10 +238,57 @@ history grows, and updates remain discrete units that a future relay can carry
      file's name because Windows lets no other process read a locked file, and a lock file nobody
      holds says nothing. The open is read-only and writes nothing, like that of a newer document,
      and its message names the older process. The slots are looked at before a slot is taken and
-     once more before the migrations; an older build that opens the workspace after that is not
-     seen. A held slot is given `RECORD_WAIT` (250 ms) to show its version, for a holder that has
-     taken `peer.lock` and not yet the other. An open after the older process has let go migrates
+     once more before the migrations. A held slot is given `RECORD_WAIT` (250 ms) to show its version, for a holder that has
+     taken `peer.lock` and not yet the other. An open after the older process has let go migrates,
+     also while processes that were held back are still open
      (`crates/keel-core/tests/mixed_versions.rs`).
+   - **No build opens the workspace for writing during a migration (#274).** A slot shows an older
+     build that already writes, not one that is still opening. What every build does, the released
+     ones included, is take `workspace.lock` shared before it reads anything of the document. So an
+     open with a migration pending holds that lock exclusively from before it reads the document it
+     migrates until the last step is flushed, and takes its share back before it returns. A build
+     that opens meanwhile waits for the lock (`SHARED_WAIT`, 2 s, from the builds that wait; an
+     earlier one tries once) and then reads the migrated document, which is read-only for it, or is
+     refused with `StoreError::WorkspaceLocked`. The operating system releases the lock of a
+     process that dies, and the next open finds whole migration steps. An open with no migration
+     pending takes the lock shared and no other.
+     - Migrating opens go one at a time, by `migration.lock`, which only they take. Each first lets
+       go of its share, so that opens that all found the migration pending do not keep each other
+       from the exclusive hold, waits up to `MIGRATION_WAIT` (10 s) for the turn, and reads the
+       document again once it has it.
+     - The exclusive hold is waited for up to `SHARED_WAIT`. A process that keeps the workspace
+       open past that keeps it from being migrated: with a held slot of an older build by then, the
+       open is read-only as above; otherwise it fails with `StoreError::Io` naming
+       `workspace.lock`, and nothing is written. That process may be an older build that has not
+       taken its slot, or a process that keeps its share while it is read-only: a build without
+       the next rule, or an open past a passed-over snapshot.
+   - **A process that cannot write the document for its schema version stands aside: it keeps no
+     share of `workspace.lock` (#274, #294).** That is a process an older build holds back, and
+     one whose document is newer than its build understands, whether it opened the workspace that
+     way or met the newer schema while it was open, by taking in other processes' changes or in a
+     compaction. It stays open, and read-only, for as long as it runs, and a share would keep
+     every later open from migrating: after the older build has ended, or when a build newer than
+     the document's arrives. What a build does here is fixed when it is built, so one without this
+     rule holds that migration up for as long as it runs read-only. A process that stands aside
+     takes a share for a call that reads the folder. Taking in changes does not wait
+     for it: with the workspace held exclusively, as a migrating open holds it, the call takes in
+     nothing and the next one looks. A backup waits `SHARED_WAIT`, holds it while the document is
+     copied, so that no compaction removes a segment meanwhile, and fails with
+     `StoreError::WorkspaceLocked` after the wait. What another process migrated, wrote and
+     compacted is taken in like any other change; the process never writes. A process that is
+     read-only only because it was opened past a passed-over snapshot keeps its share.
+     - A restore must still not move the folder under it, so it holds `held-back.lock` shared for
+       as long as it is open, taken before it lets go of `workspace.lock`. A restore tries that
+       lock exclusively while it holds `workspace.lock` and is refused when it cannot. No open and
+       no compaction looks at it, so it neither lets an older build in during a migration nor
+       delays an open with nothing to migrate. The operating system releases it when a process
+       ends or dies; the empty file stays and means nothing.
+     - A build that knows no `held-back.lock` neither takes it nor looks at it: its restore moves
+       the folder under a process of this build that stands aside (which Windows refuses while
+       that process has the file open), and that process still writes nothing.
+     - The tests are `crates/keel-store/tests/migration_exclusion.rs`, where the older builds are
+       this code with the migrations of schema version 4 and 3, and
+       `crates/keel-core/tests/mixed_versions.rs`.
    - **A log is read up to its first record that does not check out.** Nothing after it is read,
      because no trusted length says where the next record starts. A file that merely ends inside a
      record is an `IncompleteTail`; anything else, including damage in the middle of the log, is
@@ -180,6 +300,36 @@ history grows, and updates remain discrete units that a future relay can carry
      in the library and is not part of the document. The load reports it as orphaned, the
      workspace opens without it, and compaction keeps its segment, so the only copy is not
      destroyed (`dependent_update_without_prerequisite`).
+   - **A running core does not give up a document the folder no longer gives back (#320).** The
+     snapshot it loaded can be removed or damaged from outside, and a newer one that does not
+     load then leaves the folder with no copy, or with an older one, while the core holds the
+     whole document. So a core that opens the workspace again after a failure which left its
+     document usable (a compaction that refused or failed, taking in other processes' changes)
+     replaces the document only with one that holds every change the document in memory holds
+     (`Store::open_again`), also the changes a compaction took in before it found them newer
+     than this build. Otherwise it keeps the one it holds, read-only: it lets its peer slot
+     go, keeps its share of `workspace.lock` (of `held-back.lock` where it stands aside),
+     answers queries from the document and refuses commands with `KeelError::DamagedSnapshot`,
+     whose message says why the folder does not give the document back and to back the
+     workspace up before closing Keel. The command whose compaction failed stays
+     acknowledged.
+     - **The way back** is a backup of the running core, which for this document passes over
+       the newer snapshots that do not load (point 10), and a restore of it with the folder set
+       aside (point 12), which keeps those files.
+     - **Why not a new snapshot.** One numbered above the file that does not load would bury it
+       (point 4), and the damaged or foreign file is not written over either. The kept document
+       is in memory only: a process that ends without a backup leaves what the folder holds.
+     - **A write that failed half-way is another case:** its document holds what was never
+       acknowledged, so it is dropped, and the core is closed when the workspace does not open
+       again.
+     - Damage that open found in a log is reported to the caller either way
+       (`the_damage_of_a_log_that_an_open_gives_back_less_for_is_reported`).
+     - The tests are
+       `a_refused_compaction_keeps_the_document_its_folder_no_longer_holds`,
+       `a_folder_that_gives_back_less_than_the_core_holds_does_not_replace_its_document`,
+       `a_folder_that_lost_what_a_compaction_took_in_does_not_replace_the_document` and
+       `a_look_for_changes_that_fails_keeps_the_document_its_folder_no_longer_holds` in
+       `crates/keel-core/tests/damaged_snapshot.rs`.
 8. **Creating a workspace is all or nothing across a crash (#45).** `workspace.json` is what makes
    a folder a workspace, and a creation brings it into being last. Until then the folder holds
    `workspace.creating`, which has the content `workspace.json` will have. The sequence is in the
@@ -242,8 +392,12 @@ history grows, and updates remain discrete units that a future relay can carry
    bound, and refused after it: on Unix a child process forked while a lock is held keeps it
    until it execs, so the lock can outlive the handle that took it by a few milliseconds. The
    waits are in `crates/keel-store/src/persist/peer_lock.rs`:
-   - **An open** (shared) waits up to `SHARED_WAIT` (2 s) for a creation or compaction in another
-     process to end, then returns `StoreError::WorkspaceLocked`.
+   - **An open** (shared) waits up to `SHARED_WAIT` (2 s) for a creation, compaction or migration
+     in another process to end, then returns `StoreError::WorkspaceLocked`.
+   - **A migrating open** (exclusive) waits up to `SHARED_WAIT` for the other shares to go
+     (point 7).
+   - **A process that stands aside** (shared) waits up to `SHARED_WAIT` before a backup and not at
+     all before it takes in changes (point 7).
    - **A compaction and a creation** (exclusive) wait up to `EXCLUSIVE_WAIT` (250 ms) for the
      other holds to go, then return `StoreError::CompactionBusy` / `StoreError::CreationBusy`. The
      wait is short because the usual holder is a process that has the workspace open for as long
@@ -281,7 +435,11 @@ history grows, and updates remain discrete units that a future relay can carry
       wrote since this one last looked. A snapshot newer than the one the document is based on
       that cannot be read or is damaged fails the backup, as it fails a compaction (point 4), also
       when the open passed it over for an older one: it may hold changes whose segments are gone
-      (`a_damaged_snapshot_newer_than_the_one_the_open_fell_back_to_fails_the_backup`). Where a log on disk cannot be read
+      (`a_damaged_snapshot_newer_than_the_one_the_open_fell_back_to_fails_the_backup`). One of
+      another workspace is left out instead: a backup writes nothing in the folder, so it buries
+      nothing. A running core that keeps a document the folder no longer gives back (point 7)
+      leaves out every newer snapshot that does not load, a damaged one included, since that
+      document may be the only complete copy. Where a log on disk cannot be read
       (damage) or a record is orphaned (point 7), the report of the backup names it: what only that
       log holds from there on is not in the backup
       (`a_backup_says_what_of_a_damaged_log_it_does_not_hold`). The index, the lock files and the
@@ -323,7 +481,8 @@ history grows, and updates remain discrete units that a future relay can carry
     - **Order.** The first step runs only once the file is flushed (point 10, durability; the
       folders made for it are made durable as those of a creation are, point 8).
     - **When it cannot be written** (a full disk, a folder that cannot be made, a damaged newer
-      snapshot), no step runs, the document on disk is as it was and the open fails with
+      snapshot; one the load already passed over makes the open read-only before, point 7), no
+      step runs, the document on disk is as it was and the open fails with
       `StoreError::MigrationBackup` (`KeelError::MigrationBackup`), which names the reason. A
       migration without a way back is what this point exists to prevent.
     - **When none is written.** An open with no pending migration, and a read-only one, the open
@@ -356,7 +515,9 @@ history grows, and updates remain discrete units that a future relay can carry
       names the workspace and its folders, unless it is asked to set them aside. Then each must be free of processes, or the
       restore is refused before anything of the backup is written: its `workspace.lock` is taken
       exclusively, which every open of any build holds shared, and held until the folder is
-      moved, and no `peer.lock` of it may be held. A lock that cannot be asked about counts as held.
+      moved; its `held-back.lock`, which a process that stands aside keeps instead (point 7), must
+      be free to take exclusively; and no `peer.lock` of it may be held. A lock that cannot be
+      asked about counts as held.
     - **Order.** The new folder is made by the sequence of point 8, with the backup's
       `workspace.json` as the marker's content, and every file is written and flushed. It is
       named `<id>-restored`, or `<id>-restored-2` and so on while that name is taken, for
@@ -502,11 +663,13 @@ Adjusted:
   still holds an undelivered concurrent change. In Keel the app, the CLI and the MCP server each
   write through their own peer ([ADR-0012](0012-agent-access-process-model.md)).
   **Local peers (process-model spike):** every process that has the workspace open holds
-  `workspace.lock` shared, so a compactor that takes it exclusively knows that no other local
-  process is running and that every local change that was acknowledged is in a log on disk (it
+  `workspace.lock` shared (one that stands aside writes nothing and holds it only while it
+  reads, point 7), so a compactor that takes it exclusively knows that no other local
+  process is writing and that every local change that was acknowledged is in a log on disk (it
   was flushed before it was acknowledged). A creation also holds it exclusively, from taking it
   until it has committed (point 8), so another process that creates the folder meanwhile is
-  refused (`CreationBusy`) and one that opens it is refused (`NotAWorkspace`). Holding it, a
+  refused (`CreationBusy`) and one that opens it is refused (`NotAWorkspace`). An open that
+  migrates the document holds it exclusively too (point 7). Holding it, a
   compactor that dropped history would import every log, commit once (a single head) and only then
   take a shallow snapshot; no local
   peer could hold an undelivered concurrent change, and none could open the workspace until the

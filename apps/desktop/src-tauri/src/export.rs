@@ -14,10 +14,12 @@
 //! open one is refused before anything is read or written.
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
-use keel_core::{ExportScope, IdSource, KeelError, NodeId, SystemIdSource, WorkspaceId};
+use keel_core::{
+    ExportScope, IdSource, KeelError, NodeId, SystemIdSource, WorkspaceId, lies_in_workspace,
+};
 use tauri::State;
 
 use crate::commands::{CommandError, require_workspace};
@@ -87,7 +89,7 @@ async fn export(
         let unwritable = |error: io::Error| CommandError::Storage {
             message: format!("cannot write {}: {error}", path.display()),
         };
-        if is_in(session.folder(), &path).map_err(unwritable)? {
+        if lies_in_workspace(session.folder(), &path).map_err(unwritable)? {
             return Err(CommandError::Validation {
                 message: format!(
                     "invalid: an export cannot be written into the workspace folder: {}",
@@ -96,26 +98,15 @@ async fn export(
             });
         }
         let text = read(&session)?;
-        replace_file(&path, &text).map_err(unwritable)
+        replace_file(&path, text.as_bytes()).map_err(unwritable)
     })
     .await
 }
 
-/// Whether the folder `path` is in lies in the workspace folder `workspace`, by their canonical
-/// paths. `Core::backup` refuses its destination by the same comparison, which the core does not
-/// give to its callers.
-fn is_in(workspace: &Path, path: &Path) -> io::Result<bool> {
-    let folder = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    Ok(fs::canonicalize(folder)?.starts_with(fs::canonicalize(workspace)?))
-}
-
-/// Puts `text` in the file at `path`, replacing one that is there. It is written and flushed to a
+/// Puts `content` in the file at `path`, replacing one that is there. It is written and flushed to a
 /// new file next to it, which is then moved over it, so a failure leaves what was there as it
 /// was.
-fn replace_file(path: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn replace_file(path: &Path, mut content: impl io::Read) -> io::Result<()> {
     if path.file_name().is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -127,9 +118,7 @@ fn replace_file(path: &Path, text: &str) -> io::Result<()> {
         SystemIdSource::new().next_v7()
     ));
     let mut file = File::create_new(&temporary)?;
-    let written = file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all());
+    let written = io::copy(&mut content, &mut file).and_then(|_| file.sync_all());
     drop(file);
     let moved = written.and_then(|()| fs::rename(&temporary, path));
     if moved.is_err() {
@@ -399,8 +388,9 @@ mod tests {
         let manifest = folder.join("workspace.json");
         let before = fs::read(&manifest).unwrap();
         let below = folder.join("doc").join("all.json");
+        let not_there_yet = folder.join("nothing yet").join("all.json");
 
-        for path in [&manifest, &below] {
+        for path in [&manifest, &below, &not_there_yet] {
             for error in [
                 app.json(path, None).unwrap_err(),
                 app.json(path, Some(alpha)).unwrap_err(),

@@ -4,9 +4,10 @@
 // License: MIT, Copyright (c) 2025 coss.com and Origin UI; see THIRD_PARTY_NOTICES.md.
 // Changes: the shadcn CLI rewrote the @/registry/default/* imports to the app aliases.
 //   A toast follows the design guide (section 6.7): a 14 px icon for its kind (a toast without a
-//   kind shows the info icon), a one-line title in UI size, at most one further line that gives a
-//   reason in Small and muted, and at most one outline action; the popup has the 10 px radius and
-//   moves for 180 ms.
+//   kind shows the info icon), a title in UI size that wraps and is never cut, at most one further
+//   line that gives a reason in Small and muted, and at most one outline action; the popup has the
+//   10 px radius and moves for 180 ms. A pointer down on the title starts no swipe, so a title long
+//   enough to scroll can be scrolled without dismissing the toast.
 
 "use client";
 
@@ -72,7 +73,7 @@ function getSwipeDirection(position: ToastPosition): SwipeDirection[] {
 
 type ToastItem = ReturnType<typeof Toast.useToastManager>["toasts"][number];
 
-/** The icon for the toast's kind, its title and reason (one line each), and its action, if any. */
+/** The icon for the toast's kind, its title, its reason (one line), and its action, if any. */
 function ToastBody({ toast }: { toast: ToastItem }): React.ReactElement {
   const kind = toastKind(toast.type);
   const Icon = TOAST_ICONS[kind];
@@ -90,10 +91,11 @@ function ToastBody({ toast }: { toast: ToastItem }): React.ReactElement {
         />
       </div>
       <div className="flex min-w-0 flex-1 flex-col">
+        {/* A title names what it is about, so it wraps; one longer than any window scrolls. */}
         <Toast.Title
-          className="truncate font-medium text-ui"
+          className="wrap-break-word max-h-[40vh] overflow-y-auto font-medium text-ui"
+          data-base-ui-swipe-ignore=""
           data-slot="toast-title"
-          title={typeof toast.title === "string" ? toast.title : undefined}
         />
         <Toast.Description
           className="truncate text-muted-foreground text-xs"

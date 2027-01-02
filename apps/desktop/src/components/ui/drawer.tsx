@@ -2,7 +2,8 @@
 // Source: cosscom/ui commit 30e2d2bc4fdfa71087dd9d14cb309323023e7fd2,
 //   path apps/ui/registry/default/ui/drawer.tsx (registry item @coss/drawer).
 // License: MIT, Copyright (c) 2025 coss.com and Origin UI; see THIRD_PARTY_NOTICES.md.
-// Changes: the shadcn CLI rewrote the @/registry/default/* imports to the app aliases.
+// Changes: the shadcn CLI rewrote the @/registry/default/* imports to the app aliases;
+//   `DrawerPopup` takes `backdropProps` for the backdrop it draws.
 
 "use client";
 
@@ -163,6 +164,7 @@ export function DrawerPopup({
   variant = "default",
   showBar = false,
   portalProps,
+  backdropProps,
   ...props
 }: DrawerPrimitive.Popup.Props & {
   showCloseButton?: boolean;
@@ -170,13 +172,14 @@ export function DrawerPopup({
   variant?: "default" | "straight" | "inset";
   showBar?: boolean;
   portalProps?: DrawerPrimitive.Portal.Props;
+  backdropProps?: DrawerPrimitive.Backdrop.Props;
 }): React.ReactElement {
   const { position: contextPosition } = useContext(DrawerContext);
   const position = positionProp ?? contextPosition;
 
   const popup = (
     <DrawerPortal {...portalProps}>
-      <DrawerBackdrop />
+      <DrawerBackdrop {...backdropProps} />
       <DrawerViewport position={position} variant={variant}>
         <DrawerPrimitive.Popup
           className={cn(

@@ -19,7 +19,7 @@ folder; the clone must not be inside it.
 |------|-----|
 | Windows 11 | Primary target; ships the WebView2 runtime |
 | Git for Windows | Provides Git Bash, which runs `scripts/*.sh` and the agent workflow |
-| Rust stable, MSVC target | The core crates and the Tauri shell; `rust-toolchain.toml` selects `stable` with `rustfmt` and `clippy` |
+| Rust through rustup, MSVC target | The core crates and the Tauri shell; `rust-toolchain.toml` pins the version, with `rustfmt` and `clippy` ([The Rust toolchain](#the-rust-toolchain)) |
 | Visual Studio Build Tools, C++ workload | The MSVC linker and Windows SDK that Rust's MSVC target needs |
 | Node and pnpm | The React + TypeScript frontend |
 | `jq`, `actionlint`, `shellcheck` | The agent workflow scripts and the CI checks |
@@ -51,6 +51,18 @@ cargo install cargo-deny --locked
 
 CI pins `cargo-deny` 0.22.3 (`.github/workflows/ci.yml`), the version the gate was run with on
 the maintainer's machine. If a license check disagrees with CI, compare versions first.
+
+### The Rust toolchain
+
+`rust-toolchain.toml` pins one Rust version for every machine. rustup uses it for every `cargo` and
+`rustc` run inside the repository; `rustup toolchain install`, without a toolchain name and run from
+the repository, installs it with its components. The CI and release jobs install it the same way, so
+the version is written in that one file.
+
+The standard library's notices in `THIRD_PARTY_LICENSES_RUST.txt` are generated from the copyright
+report and license texts of the pinned toolchain, and another version may list other code there. A change
+that moves the pin therefore regenerates the file with `bash scripts/check-notices.sh` and commits
+both together.
 
 ### Node
 
@@ -249,10 +261,18 @@ and `THIRD_PARTY_LICENSES_NPM.txt`, from the dependency trees of `Cargo.lock` an
 `apps/desktop/pnpm-lock.yaml`, and compares them with the two files in the git index. When they are
 stale it has already rewritten them: review and stage them, then run
 `bash scripts/check-notices.sh` again. The same command regenerates them at any time, once the
-frontend dependencies are installed. The Rust standard library's entry in the first file comes from
-the license files of the installed toolchain (`share/doc/rust/` in its sysroot) and names no
-toolchain version: a toolchain update leaves the file as it is unless those texts or the library's
-copyright line change, and then the step fails until the file is regenerated and committed.
+frontend dependencies are installed. The Rust standard library's entries in the first file come from
+the license files of the [pinned toolchain](#the-rust-toolchain) (`share/doc/rust/` in its sysroot):
+one for the library, and one for each in-tree exception and out-of-tree crate its
+`COPYRIGHT-library.html` lists. They name no toolchain version: moving the pin leaves them as they are
+unless what those files say about the library changes, and then the step fails until the file is
+regenerated and committed.
+
+A license text is the one in the toolchain's `licenses/` folder. Two licenses of those crates have no
+file there, so the text is one a copyright report of the toolchain reproduces: the Zlib text among the
+crate's own notices, the MPL-2.0 text from `COPYRIGHT.html`. Where a crate offers a choice, a side
+without a text is passed over only for BSL-1.0, LGPL-2.1-or-later and Unlicense. The generator stops
+on any other license without a text, and on a report it cannot parse.
 
 `pnpm --dir apps/desktop tauri dev` starts the Vite dev server on port 1420 and the app window.
 Vite uses `strictPort`, so the command fails when something else already holds port 1420. The

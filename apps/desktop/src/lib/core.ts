@@ -1,7 +1,7 @@
 import { toastManager } from "@/components/ui/toast";
 import {
   type Client,
-  type CommandError,
+  type CommandError_Serialize,
   commands,
   type Command_Deserialize,
   type Executed_Serialize,
@@ -27,6 +27,11 @@ export function olderWriterMessage(writer: Client): string {
   return `An older version of Keel (${OLDER_WRITERS[writer]}) had it open when Keel opened it. Close that one and restart Keel to make changes here.`;
 }
 
+/** The core's notice of a damaged snapshot, which names the files, as a sentence. */
+export function damagedSnapshotMessage(notice: string): string {
+  return `${notice.charAt(0).toUpperCase()}${notice.slice(1)}.`;
+}
+
 /**
  * Why a request to the core gave no result. Three kinds, told apart by `kind` (ADR-0008):
  *
@@ -41,12 +46,12 @@ export function olderWriterMessage(writer: Client): string {
  */
 export class CoreError extends Error {
   readonly kind: "keel" | "read_only" | "framework";
-  readonly error: CommandError | null;
+  readonly error: CommandError_Serialize | null;
 
   private constructor(
     kind: "keel" | "read_only" | "framework",
     message: string,
-    error: CommandError | null,
+    error: CommandError_Serialize | null,
     options?: ErrorOptions,
   ) {
     super(message, options);
@@ -55,13 +60,17 @@ export class CoreError extends Error {
     this.error = error;
   }
 
-  static keel(error: CommandError): CoreError {
+  static keel(error: CommandError_Serialize): CoreError {
     return new CoreError("keel", error.message, error);
   }
 
   /** The refusal of a command that was not sent, because the open workspace is read-only. */
-  static readOnlyWorkspace(olderWriter?: Client): CoreError {
-    const message = olderWriter ? olderWriterMessage(olderWriter) : READ_ONLY_MESSAGE;
+  static readOnlyWorkspace(olderWriter?: Client, damagedSnapshot?: string | null): CoreError {
+    const message = damagedSnapshot
+      ? damagedSnapshotMessage(damagedSnapshot)
+      : olderWriter
+        ? olderWriterMessage(olderWriter)
+        : READ_ONLY_MESSAGE;
     return new CoreError("read_only", message, null);
   }
 
@@ -77,6 +86,17 @@ export class CoreError extends Error {
   /** The open workspace was closed by a failure; only opening it again helps. */
   get workspaceClosed(): boolean {
     return this.error?.kind === "workspace_closed";
+  }
+
+  /**
+   * The write of a command failed and it cannot be told whether the command was made. It is not
+   * said to have failed, and not offered again where a second run would add a second thing.
+   */
+  get outcomeUnknown(): boolean {
+    return (
+      this.error?.kind === "outcome_unknown" ||
+      (this.error?.kind === "workspace_closed" && this.error.outcome_unknown)
+    );
   }
 
   /**
@@ -154,7 +174,7 @@ export function onWorkspaceClosed(listener: ClosedListener): () => void {
   };
 }
 
-function isTypedError(error: unknown): error is CommandError {
+function isTypedError(error: unknown): error is CommandError_Serialize {
   return (
     typeof error === "object" &&
     error !== null &&
@@ -195,6 +215,95 @@ export async function settle<T, E>(request: Promise<Settled<T, E>>): Promise<T> 
   );
 }
 
+/** Whether `failure` is of a write whose outcome is not known (`CoreError.outcomeUnknown`). */
+export function isOutcomeUnknown(failure: unknown): failure is CoreError {
+  return failure instanceof CoreError && failure.outcomeUnknown;
+}
+
+const RECOVERED_TOAST = "write-recovered";
+const UNKNOWN_TOAST = "write-outcome-unknown";
+
+/** A toast about a write that stays until it is dismissed, one of each `id` at a time. */
+function announceWrite(id: string, type: "warning" | "error", title: string, description: string): void {
+  toastManager.add({
+    id,
+    type,
+    title,
+    description,
+    timeout: 0,
+    actionProps: { children: "Dismiss", onClick: () => toastManager.close(id) },
+  });
+}
+
+/** The failure the toast of `announceOutcomeUnknown` is about: the latest one announced. */
+let announcedUnknown: CoreError | undefined;
+
+/**
+ * Tells the user that it cannot be told whether a change was made. `title` names the change
+ * where the caller knows what it was.
+ */
+export function announceOutcomeUnknown(
+  failure: CoreError,
+  title = "It is not known whether the change was made",
+): void {
+  announcedUnknown = failure;
+  announceWrite(UNKNOWN_TOAST, "error", title, failure.message);
+}
+
+/**
+ * Closes that toast while it is about `failure`, for a caller that tells of this outcome itself.
+ * Every write shares the one toast, so one that has since come to tell of another write stays.
+ */
+export function closeOutcomeUnknown(failure: CoreError): void {
+  if (announcedUnknown === failure) toastManager.close(UNKNOWN_TOAST);
+}
+
+type UnknownListener = (failure: CoreError) => void;
+const unknownListeners = new Set<UnknownListener>();
+
+/**
+ * Calls `listener` with every write of the open workspace whose outcome is not known, until the
+ * returned function is called. Undo forgets its stacks then: the next undo would otherwise take
+ * back an older command while the latest one may stand.
+ */
+export function onOutcomeUnknown(listener: UnknownListener): () => void {
+  unknownListeners.add(listener);
+  return () => {
+    unknownListeners.delete(listener);
+  };
+}
+
+/**
+ * Settles a call that runs a command (`settle`). A command that was made although its write
+ * failed (`recovered`) is answered with what it did, as made, and a toast says that saving it
+ * failed. A write whose outcome is not known is thrown, after `onOutcomeUnknown` has been told.
+ * A workspace that was switched away from meanwhile is left unsaid.
+ */
+export async function settleWrite(
+  request: Promise<Settled<Executed_Serialize, CommandError_Serialize>>,
+): Promise<Executed_Serialize> {
+  const asked = switches;
+  try {
+    return await settle(request);
+  } catch (failure) {
+    if (failure instanceof CoreError && failure.error?.kind === "recovered") {
+      if (asked === switches) {
+        announceWrite(
+          RECOVERED_TOAST,
+          "warning",
+          "The change was made, but saving it failed",
+          failure.error.message,
+        );
+      }
+      return failure.error.executed;
+    }
+    if (asked === switches && isOutcomeUnknown(failure)) {
+      for (const listener of unknownListeners) listener(failure);
+    }
+    throw failure;
+  }
+}
+
 type ExecutedListener = (executed: Executed_Serialize, command: Command_Deserialize) => void;
 const executedListeners = new Set<ExecutedListener>();
 
@@ -227,6 +336,8 @@ export function onCommandExecuted(listener: ExecutedListener): () => void {
 let workspaceReadOnly = false;
 /** The older Keel that holds the open workspace, set with `workspaceReadOnly`. */
 let olderWriter: Client | undefined;
+/** The notice of the open workspace's damaged snapshot, set with `workspaceReadOnly`. */
+let damagedSnapshot: string | null | undefined;
 
 /**
  * Forgets what the answers said: the workspace is taken as writable and none is known as open, as
@@ -235,6 +346,7 @@ let olderWriter: Client | undefined;
 export function resetWorkspaceReadOnly(): void {
   workspaceReadOnly = false;
   olderWriter = undefined;
+  damagedSnapshot = undefined;
   openWorkspaceId = null;
 }
 
@@ -256,20 +368,23 @@ function announceReadOnly(refused: CoreError): void {
 /**
  * Runs a core command as the app's author and gives what the core answers. A command is not sent
  * while the open workspace is read-only (`workspaceReadOnly`). A refusal as read-only, early or
- * answered by the core, shows one toast and is thrown for the caller to place.
+ * answered by the core, shows one toast and is thrown for the caller to place. A command that was
+ * made although its write failed succeeds here (`settleWrite`); one whose outcome is not known
+ * shows one toast and is thrown.
  */
 export async function execute(command: Command_Deserialize): Promise<Executed_Serialize> {
   if (workspaceReadOnly) {
-    const refused = CoreError.readOnlyWorkspace(olderWriter);
+    const refused = CoreError.readOnlyWorkspace(olderWriter, damagedSnapshot);
     announceReadOnly(refused);
     throw refused;
   }
   const asked = switches;
   let executed: Executed_Serialize;
   try {
-    executed = await settle(commands.coreExecute(openWorkspaceId, command));
+    executed = await settleWrite(commands.coreExecute(openWorkspaceId, command));
   } catch (failure) {
     if (failure instanceof CoreError && failure.readOnly) announceReadOnly(failure);
+    if (asked === switches && isOutcomeUnknown(failure)) announceOutcomeUnknown(failure);
     throw failure;
   }
   if (asked === switches) {
@@ -283,8 +398,10 @@ export async function execute(command: Command_Deserialize): Promise<Executed_Se
  * and refused without a toast while the workspace is read-only: an undo reports its own failure.
  */
 export function replay(command: Command_Deserialize): Promise<Executed_Serialize> {
-  if (workspaceReadOnly) return Promise.reject(CoreError.readOnlyWorkspace(olderWriter));
-  return settle(commands.coreExecute(openWorkspaceId, command));
+  if (workspaceReadOnly) {
+    return Promise.reject(CoreError.readOnlyWorkspace(olderWriter, damagedSnapshot));
+  }
+  return settleWrite(commands.coreExecute(openWorkspaceId, command));
 }
 
 /** Resolves once no switch to another workspace is under way. */
@@ -350,6 +467,7 @@ export async function workspaceInfo(retry: boolean): Promise<WorkspaceInfo_Seria
   if (quiet && switchesUnderWay === 0 && asked === switches) {
     workspaceReadOnly = info.read_only === true;
     olderWriter = info.older_writer;
+    damagedSnapshot = info.damaged_snapshot;
     openWorkspaceId = info.workspace.id;
   }
   return info;
@@ -383,6 +501,7 @@ export async function openWorkspace(id: WorkspaceId): Promise<WorkspaceInfo_Seri
     switches += 1;
     workspaceReadOnly = info.read_only === true;
     olderWriter = info.older_writer;
+    damagedSnapshot = info.damaged_snapshot;
     openWorkspaceId = info.workspace.id;
     for (const listener of switchListeners) listener();
     return info;

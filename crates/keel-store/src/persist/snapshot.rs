@@ -8,7 +8,8 @@
 //! without acknowledged changes. An older snapshot is deleted only after the next one has been
 //! read back, and never a newer one than the snapshot the store loaded from unless the new
 //! snapshot was built with its changes imported (a compaction takes in every valid snapshot
-//! another process wrote since, and fails if a newer one cannot be read or is damaged).
+//! another process wrote since, and fails if a newer one cannot be read, is damaged or belongs to
+//! another workspace).
 
 use std::fs;
 
@@ -79,16 +80,30 @@ pub(crate) fn load_newest(
     ))
 }
 
+/// What [`load_newer`] does with a newer snapshot that does not load as this workspace's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unloadable {
+    /// Leaves one of another workspace out and fails on any other: the caller writes no
+    /// snapshot that would lie above it.
+    PassOverForeign,
+    /// Fails on every one.
+    Refuse,
+    /// Leaves every one out: the caller saves a document the folder no longer gives back.
+    PassOver,
+}
+
 /// The snapshots numbered above `base` that load and belong to `workspace`, each with its
-/// number: what another process wrote since the document was based on `base`. Ones of another
-/// workspace are left alone, and unlike a load they are not reported: they stay on disk. One
-/// that cannot be read or is damaged is an error, because another process's compaction wrote
-/// it and deleted the segments it holds, so it may hold changes the caller must not write a
-/// newer snapshot without, and a newer snapshot would shadow it at every later load.
+/// number: what another process wrote since the document was based on `base`. One that cannot
+/// be read or is damaged is an error, because another process's compaction wrote it and deleted
+/// the segments it holds, so it may hold changes the caller must not write a newer snapshot
+/// without, and a newer snapshot would shadow it at every later load. One of another workspace
+/// may lie where such a snapshot was. `unloadable` says which of the two are errors; one that is
+/// passed over stays on disk and, unlike in a load, is not reported.
 pub(crate) fn load_newer(
     layout: &Layout,
     workspace: WorkspaceId,
     base: u64,
+    unloadable: Unloadable,
 ) -> Result<Vec<(u64, WorkspaceDoc)>> {
     let mut found = Vec::new();
     for number in layout.snapshots()? {
@@ -97,12 +112,15 @@ pub(crate) fn load_newer(
         }
         match load(layout, number, workspace) {
             Ok(doc) => found.push((number, doc)),
-            Err((SkipKind::WrongWorkspace, _)) => {}
+            Err((SkipKind::WrongWorkspace, _)) if unloadable == Unloadable::PassOverForeign => {}
+            Err(_) if unloadable == Unloadable::PassOver => {}
             Err((kind, message)) => {
-                let message = if kind == SkipKind::Damaged {
-                    format!("a newer snapshot is damaged: {message}")
-                } else {
-                    message
+                let message = match kind {
+                    SkipKind::Damaged => format!("a newer snapshot is damaged: {message}"),
+                    SkipKind::WrongWorkspace => {
+                        format!("a newer snapshot is of another workspace: {message}")
+                    }
+                    _ => message,
                 };
                 return Err(StoreError::Io {
                     path: layout.snapshot(number).display().to_string(),

@@ -6,21 +6,25 @@
 //! concurrent edits to different members merge. Nothing here removes a row: deletion is the
 //! `deleted_at` and `deleted_by` fields (ADR-0005, rule 4).
 //!
+//! A row that is not of the documented shape (not a map, a key that is not its entity's ID, a
+//! property that is missing or of another shape) is left out of every listing and reported by
+//! [`WorkspaceDoc::unreadable`]; asking for it by ID is an error (ARCHITECTURE.md section 4.1).
+//!
 //! The `put_*` writers store every field of the entity they are given and skip the ones the
 //! document already holds. They never remove a member the entity no longer lists (a status, an
 //! option): the stored members of a workflow or a field only grow.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use keel_domain::{
-    Dependency, DependencyId, FieldDef, FieldId, FieldOption, FieldType, PeerId, PeerInfo, Person,
-    PersonId, Rank, SavedView, Status, StatusId, UnreadableDependency, UnreadableView, ViewId,
-    Workflow, WorkflowId,
+    Audit, Dependency, DependencyId, FieldDef, FieldId, FieldOption, FieldType, PeerId, PeerInfo,
+    Person, PersonId, Rank, SYSTEM_PERSON, SavedView, Status, StatusId, Timestamp,
+    UnreadableDependency, UnreadableView, ViewId, Workflow, WorkflowId,
 };
 use loro::{LoroMap, LoroValue, ValueOrContainer};
 
 use crate::codec::{Reader, Result, Writer, enum_name};
-use crate::doc::{DEPENDENCIES, FIELDS, PEERS, PEOPLE, VIEWS, WORKFLOWS, WorkspaceDoc};
+use crate::doc::{DEPENDENCIES, FIELDS, META, PEERS, PEOPLE, VIEWS, WORKFLOWS, WorkspaceDoc};
 use crate::error::StoreError;
 
 fn row_map(root: &LoroMap, id: impl std::fmt::Display) -> Result<LoroMap> {
@@ -28,18 +32,66 @@ fn row_map(root: &LoroMap, id: impl std::fmt::Display) -> Result<LoroMap> {
         .map_err(StoreError::crdt)
 }
 
-/// Every row of a root map, in key order.
-fn rows(root: &LoroMap, entity: &'static str) -> Result<BTreeMap<String, LoroMap>> {
-    let mut found = BTreeMap::new();
-    for key in root.keys() {
-        match root.get(&key) {
-            Some(ValueOrContainer::Container(loro::Container::Map(row))) => {
-                found.insert(key.to_string(), row);
+/// A stored entity that cannot be read, and so is left out of every read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadableRow {
+    /// `workspace`, `person`, `peer`, `workflow`, `field`, `view`, `dependency` or `node`.
+    pub entity: &'static str,
+    /// The key the row is stored under; for a node its ID, or its place in the tree
+    /// (`peer@counter`) when it has no readable ID.
+    pub id: String,
+    pub reason: String,
+}
+
+/// The rows of one root map: those that read, and those that do not, each in key order.
+struct Listed<K, T> {
+    rows: Vec<T>,
+    /// The rows left out, each with its ID when its key is one.
+    skipped: Vec<(Option<K>, UnreadableRow)>,
+}
+
+impl<K, T> Listed<K, T> {
+    fn skipped(self) -> impl Iterator<Item = UnreadableRow> {
+        self.skipped.into_iter().map(|(_, row)| row)
+    }
+}
+
+fn listed<K, T>(
+    root: &LoroMap,
+    entity: &'static str,
+    read: fn(LoroMap, K) -> Result<T>,
+) -> Listed<K, T>
+where
+    K: std::str::FromStr + Copy,
+    K::Err: std::fmt::Display,
+{
+    let mut found = Listed {
+        rows: Vec::new(),
+        skipped: Vec::new(),
+    };
+    let keys: BTreeSet<String> = root.keys().map(|key| key.to_string()).collect();
+    for key in keys {
+        let id = parse_key::<K>(entity, &key);
+        let read = match (&id, root.get(&key)) {
+            (Ok(id), Some(ValueOrContainer::Container(loro::Container::Map(row)))) => {
+                read(row, *id)
             }
-            _ => return Err(StoreError::malformed(entity, key, "not a map")),
+            (Ok(_), _) => Err(StoreError::malformed(entity, &key, "not a map")),
+            (Err(err), _) => Err(err.clone()),
+        };
+        match read {
+            Ok(row) => found.rows.push(row),
+            Err(err) => found.skipped.push((
+                id.ok(),
+                UnreadableRow {
+                    entity,
+                    id: key,
+                    reason: err.to_string(),
+                },
+            )),
         }
     }
-    Ok(found)
+    found
 }
 
 /// The row under `id`: `None` when the key is absent, an error when it holds anything but a map.
@@ -96,7 +148,7 @@ fn transitions_value(transitions: &[(StatusId, StatusId)]) -> LoroValue {
 }
 
 fn read_transitions(row: &Reader) -> Result<Option<Vec<(StatusId, StatusId)>>> {
-    let Some(value) = row.value("transitions") else {
+    let Some(value) = row.value("transitions", "not a list")? else {
         return Ok(None);
     };
     let LoroValue::List(pairs) = value else {
@@ -223,7 +275,7 @@ fn view_json<T: serde::Serialize + serde::de::DeserializeOwned>(
 pub struct StoredViews {
     /// The readable views, live and deleted, in ID order.
     pub views: Vec<SavedView>,
-    /// The rows that could not be read, in ID order, each with the reason.
+    /// The rows under a view ID that could not be read, in ID order, each with the reason.
     pub unreadable: Vec<UnreadableView>,
 }
 
@@ -232,7 +284,7 @@ pub struct StoredViews {
 pub struct StoredDependencies {
     /// The readable dependencies, live and deleted, in ID order.
     pub dependencies: Vec<Dependency>,
-    /// The rows that could not be read, in ID order, each with the reason.
+    /// The rows under a dependency ID that could not be read, in ID order, each with the reason.
     pub unreadable: Vec<UnreadableDependency>,
 }
 
@@ -289,25 +341,25 @@ impl WorkspaceDoc {
     /// Every saved view, deleted ones included. A row that cannot be read as a view (a property
     /// missing or of another shape, such as a view type a newer client wrote) is reported in
     /// [`StoredViews::unreadable`] and does not keep the other views from being read; the rest
-    /// of the document is read as stored, and no view is repaired or written by reading.
+    /// of the document is read as stored, and no view is repaired or written by reading. An
+    /// entry whose key is not a view ID is only in [`unreadable`](Self::unreadable).
     ///
     /// # Errors
     ///
-    /// [`StoreError::Malformed`] when an entry of the `views` map is not a row or its key is not
-    /// a view ID.
+    /// None: the signature is the other listings'.
     pub fn views(&self) -> Result<StoredViews> {
-        let mut views = Vec::new();
-        let mut unreadable = Vec::new();
-        for (key, row) in rows(&self.doc.get_map(VIEWS), "view")? {
-            let id: ViewId = parse_key("view", &key)?;
-            match read_view(row, id) {
-                Ok(view) => views.push(view),
-                Err(err) => unreadable.push(UnreadableView {
-                    id,
-                    reason: err.to_string(),
-                }),
-            }
-        }
+        let found = listed(&self.doc.get_map(VIEWS), "view", read_view);
+        let mut views = found.rows;
+        let mut unreadable: Vec<UnreadableView> = found
+            .skipped
+            .into_iter()
+            .filter_map(|(id, row)| {
+                Some(UnreadableView {
+                    id: id?,
+                    reason: row.reason,
+                })
+            })
+            .collect();
         views.sort_by_key(|view| view.id);
         unreadable.sort_by_key(|view| view.id);
         Ok(StoredViews { views, unreadable })
@@ -347,25 +399,29 @@ impl WorkspaceDoc {
     /// Every dependency, deleted ones included. A row that cannot be read as a dependency (a
     /// property missing or of another shape, such as a kind a newer client wrote) is reported in
     /// [`StoredDependencies::unreadable`] and does not keep the other dependencies from being
-    /// read; no row is repaired or written by reading.
+    /// read; no row is repaired or written by reading. An entry whose key is not a dependency ID
+    /// is only in [`unreadable`](Self::unreadable).
     ///
     /// # Errors
     ///
-    /// [`StoreError::Malformed`] when an entry of the `dependencies` map is not a row or its key
-    /// is not a dependency ID.
+    /// None: the signature is the other listings'.
     pub fn dependencies(&self) -> Result<StoredDependencies> {
-        let mut dependencies = Vec::new();
-        let mut unreadable = Vec::new();
-        for (key, row) in rows(&self.doc.get_map(DEPENDENCIES), "dependency")? {
-            let id: DependencyId = parse_key("dependency", &key)?;
-            match read_dependency(row, id) {
-                Ok(dependency) => dependencies.push(dependency),
-                Err(err) => unreadable.push(UnreadableDependency {
-                    id,
-                    reason: err.to_string(),
-                }),
-            }
-        }
+        let found = listed(
+            &self.doc.get_map(DEPENDENCIES),
+            "dependency",
+            read_dependency,
+        );
+        let mut dependencies = found.rows;
+        let mut unreadable: Vec<UnreadableDependency> = found
+            .skipped
+            .into_iter()
+            .filter_map(|(id, row)| {
+                Some(UnreadableDependency {
+                    id: id?,
+                    reason: row.reason,
+                })
+            })
+            .collect();
         dependencies.sort_by_key(|dependency| dependency.id);
         unreadable.sort_by_key(|dependency| dependency.id);
         Ok(StoredDependencies {
@@ -400,13 +456,40 @@ impl WorkspaceDoc {
             .transpose()
     }
 
-    pub(crate) fn read_people(&self) -> Result<Vec<Person>> {
-        let mut people = Vec::new();
-        for (key, row) in rows(&self.doc.get_map(PEOPLE), "person")? {
-            people.push(read_person(row, parse_key("person", &key)?)?);
-        }
+    /// Every stored entity that is left out of the reads, by kind: the workspace row, people,
+    /// peers, workflows, fields, saved views, dependencies and nodes, each kind in the order of
+    /// its keys (nodes in the order of the outline). A node that is left out takes what hangs
+    /// below it with it, which is not listed by itself.
+    #[must_use]
+    pub fn unreadable(&self) -> Vec<UnreadableRow> {
+        let mut found: Vec<UnreadableRow> = unreadable_workspace_row(self).into_iter().collect();
+        found.extend(listed(&self.doc.get_map(PEOPLE), "person", read_person).skipped());
+        found.extend(listed(&self.doc.get_map(PEERS), "peer", read_peer).skipped());
+        found.extend(listed(&self.doc.get_map(WORKFLOWS), "workflow", read_workflow).skipped());
+        found.extend(listed(&self.doc.get_map(FIELDS), "field", read_field).skipped());
+        found.extend(listed(&self.doc.get_map(VIEWS), "view", read_view).skipped());
+        found.extend(
+            listed(
+                &self.doc.get_map(DEPENDENCIES),
+                "dependency",
+                read_dependency,
+            )
+            .skipped(),
+        );
+        found.extend(self.readable().skipped.iter().cloned());
+        found
+    }
+
+    pub(crate) fn read_people(&self) -> Vec<Person> {
+        let mut people = listed(&self.doc.get_map(PEOPLE), "person", read_person).rows;
         people.sort_by_key(|person| person.id);
-        Ok(people)
+        people
+    }
+
+    /// Whether the peer map holds anything for `peer`, readable or not.
+    #[must_use]
+    pub fn has_peer(&self, peer: PeerId) -> bool {
+        self.doc.get_map(PEERS).get(&peer.to_string()).is_some()
     }
 
     /// Writes a peer: which person and client a CRDT peer ID belongs to.
@@ -434,13 +517,10 @@ impl WorkspaceDoc {
             .transpose()
     }
 
-    pub(crate) fn read_peers(&self) -> Result<Vec<PeerInfo>> {
-        let mut peers = Vec::new();
-        for (key, row) in rows(&self.doc.get_map(PEERS), "peer")? {
-            peers.push(read_peer(row, parse_key("peer", &key)?)?);
-        }
+    pub(crate) fn read_peers(&self) -> Vec<PeerInfo> {
+        let mut peers = listed(&self.doc.get_map(PEERS), "peer", read_peer).rows;
         peers.sort_by_key(|peer| peer.peer);
-        Ok(peers)
+        peers
     }
 
     /// Writes a workflow and the statuses it lists.
@@ -482,13 +562,10 @@ impl WorkspaceDoc {
             .transpose()
     }
 
-    pub(crate) fn read_workflows(&self) -> Result<Vec<Workflow>> {
-        let mut workflows = Vec::new();
-        for (key, row) in rows(&self.doc.get_map(WORKFLOWS), "workflow")? {
-            workflows.push(read_workflow(row, parse_key("workflow", &key)?)?);
-        }
+    pub(crate) fn read_workflows(&self) -> Vec<Workflow> {
+        let mut workflows = listed(&self.doc.get_map(WORKFLOWS), "workflow", read_workflow).rows;
         workflows.sort_by_key(|workflow| workflow.id);
-        Ok(workflows)
+        workflows
     }
 
     /// Writes a custom field definition and the options it lists.
@@ -526,27 +603,51 @@ impl WorkspaceDoc {
             .transpose()
     }
 
-    pub(crate) fn read_fields(&self) -> Result<Vec<FieldDef>> {
-        let mut fields = Vec::new();
-        for (key, row) in rows(&self.doc.get_map(FIELDS), "field")? {
-            fields.push(read_field(row, parse_key("field", &key)?)?);
-        }
+    pub(crate) fn read_fields(&self) -> Vec<FieldDef> {
+        let mut fields = listed(&self.doc.get_map(FIELDS), "field", read_field).rows;
         fields.sort_by_key(|field| field.id);
-        Ok(fields)
+        fields
     }
 }
 
-pub(crate) fn read_workspace_row(doc: &WorkspaceDoc) -> Result<Option<keel_domain::Workspace>> {
-    let meta = Reader::new(doc.doc.get_map(crate::doc::META), "workspace", "meta");
-    if meta.opt_str("name")?.is_none() {
-        return Ok(None);
+/// The `meta` map as a row, when it holds a name of any shape.
+fn workspace_meta(doc: &WorkspaceDoc) -> Option<Reader> {
+    let meta = doc.doc.get_map(META);
+    match meta.get("name") {
+        None | Some(ValueOrContainer::Value(LoroValue::Null)) => None,
+        Some(_) => Some(Reader::new(meta, "workspace", "meta")),
     }
+}
+
+/// The workspace row. It is the one row no read can leave out, so a property of it that is not
+/// of its shape reads as empty: the name as `""`, a time as 0 and a person as the system person.
+pub(crate) fn read_workspace_row(doc: &WorkspaceDoc) -> Result<Option<keel_domain::Workspace>> {
+    let Some(meta) = workspace_meta(doc) else {
+        return Ok(None);
+    };
+    let time = |key| meta.timestamp(key).unwrap_or(Timestamp::from_millis(0));
+    let person = |key| meta.person(key).unwrap_or(SYSTEM_PERSON);
     Ok(Some(keel_domain::Workspace {
         id: doc.workspace_id()?,
-        name: meta.str("name")?,
+        name: meta.str("name").unwrap_or_default(),
         schema_version: doc.schema_version()?,
-        audit: meta.audit()?,
+        audit: Audit {
+            created_at: time("created_at"),
+            created_by: person("created_by"),
+            updated_at: time("updated_at"),
+            updated_by: person("updated_by"),
+        },
     }))
+}
+
+fn unreadable_workspace_row(doc: &WorkspaceDoc) -> Option<UnreadableRow> {
+    let meta = workspace_meta(doc)?;
+    let err = meta.str("name").and_then(|_| meta.audit()).err()?;
+    Some(UnreadableRow {
+        entity: "workspace",
+        id: "meta".to_owned(),
+        reason: err.to_string(),
+    })
 }
 
 #[cfg(test)]

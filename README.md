@@ -61,11 +61,12 @@ from the repository. See the [roadmap](docs/roadmap.md).
 
 ## Development
 
-Developed natively on Windows 11. Prerequisites: Rust stable (MSVC) via rustup, Visual Studio
-Build Tools with the C++ workload, Node (via fnm) and pnpm, WebView2 (preinstalled on
-Windows 11). The full setup (install commands, Git Bash configuration, running the app, the gate
-and the tests) is in [docs/development.md](docs/development.md); the rules that bind every change
-are in [CLAUDE.md](CLAUDE.md).
+Developed natively on Windows 11. Prerequisites: rustup with the Rust version that
+`rust-toolchain.toml` pins (MSVC), Visual Studio Build Tools with the C++ workload, Node (via fnm)
+and pnpm, WebView2 (preinstalled on Windows 11). The full setup (install commands, Git Bash
+configuration, running the app, the gate and the tests) is in
+[docs/development.md](docs/development.md); the rules that bind every change are in
+[CLAUDE.md](CLAUDE.md).
 
 The installer ships the license texts of the Rust standard library, the linked Rust crates and the
 bundled npm packages (`THIRD_PARTY_LICENSES_RUST.txt`, `THIRD_PARTY_LICENSES_NPM.txt`).

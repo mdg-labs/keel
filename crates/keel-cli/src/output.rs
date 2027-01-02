@@ -15,8 +15,8 @@
 use std::fmt::{Display, Write as _};
 
 use keel_core::{
-    AuditView, AuthorRef, BackupReport, ChangeView, CsvColumnKind, CsvImportParent, CsvImportPlan,
-    CsvImportRow, CsvProblem, FieldDef, FieldRef, FieldValueView, HistoryEntryView,
+    AuditView, AuthorRef, BackupReport, ChangeView, CsvColumnKind, CsvFault, CsvImportParent,
+    CsvImportPlan, CsvImportRow, CsvProblem, FieldDef, FieldRef, FieldValueView, HistoryEntryView,
     HistoryPageView, ItemPageView, ItemView, ParentRef, Person, PersonRef, ProjectView,
     RestoreReport, SavedView, Status, StatusRef, ViewList, ViewScope, Workflow, WorkspaceSummary,
 };
@@ -24,6 +24,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::dependencies::{Related, TaskShown};
+use crate::read::AttachmentShown;
 use crate::when;
 use crate::write::{Imported, Written};
 
@@ -49,6 +50,8 @@ pub enum Answer {
     ImportPlan(Box<CsvImportPlan>),
     /// What `import csv` created.
     Imported(Box<Imported>),
+    /// The attachments of a task.
+    Attachments(Vec<AttachmentShown>),
     /// The one JSON value a core query or command answered, already written: `keel query` and
     /// `keel exec` print JSON whether or not `--json` is given.
     Json(String),
@@ -88,6 +91,7 @@ impl Answer {
             Self::Written(value) => to(value),
             Self::ImportPlan(value) => to(value),
             Self::Imported(value) => to(value),
+            Self::Attachments(value) => to(value),
             Self::Json(value) => Ok(value.clone()),
             Self::InFile => Ok(String::new()),
             Self::Backup(value) => to(value),
@@ -114,6 +118,7 @@ impl Answer {
             Self::Written(written) => written.text(),
             Self::ImportPlan(plan) => import_plan_text(plan),
             Self::Imported(imported) => imported_text(imported),
+            Self::Attachments(attachments) => attachments_text(attachments),
             Self::Json(value) => format!("{value}\n"),
             Self::Csv(value) => value.clone(),
             Self::InFile => String::new(),
@@ -124,13 +129,51 @@ impl Answer {
     }
 }
 
+fn attachments_text(attachments: &[AttachmentShown]) -> String {
+    if attachments.is_empty() {
+        return "No attachments.\n".to_owned();
+    }
+    let mut out = String::new();
+    for shown in attachments {
+        let held = &shown.attachment;
+        let _ = write!(
+            out,
+            "{}  {} bytes  {}  sha256 {}",
+            clean(&held.file_name),
+            held.size,
+            clean(&held.media_type),
+            held.sha256
+        );
+        if !shown.stored {
+            out.push_str("  (content missing)");
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// What a fault of an import means for `--map`, as it follows the reason.
+fn map_remedy(fault: CsvFault) -> &'static str {
+    match fault {
+        CsvFault::NoTitle => "; name one with --map \"<column>=title\"",
+        CsvFault::TitleIgnored => "; read it, or name another with --map \"<column>=title\"",
+        CsvFault::AmbiguousField => "; name one with field:<ID> in --map",
+        CsvFault::AmbiguousColumn => ", so --map cannot tell them apart",
+    }
+}
+
 /// One problem of an import as a line.
 #[must_use]
 pub fn problem_line(problem: &CsvProblem) -> String {
     let column = problem.column.as_ref().map_or_else(String::new, |column| {
         format!(", column \"{}\"", clean(column))
     });
-    format!("row {}{column}: {}", problem.row, clean(&problem.reason))
+    let remedy = problem.fault.map_or("", map_remedy);
+    format!(
+        "row {}{column}: {}{remedy}",
+        problem.row,
+        clean(&problem.reason)
+    )
 }
 
 fn import_plan_text(plan: &CsvImportPlan) -> String {
@@ -191,6 +234,9 @@ fn import_row_line(out: &mut String, row: &CsvImportRow) {
     }
     if let Some(status) = &row.status {
         let _ = write!(out, "  status {}", clean(status));
+    }
+    if let Some(priority) = &row.priority {
+        let _ = write!(out, "  priority {}", tag(priority));
     }
     if !row.assignees.is_empty() {
         let names: Vec<String> = row.assignees.iter().map(|name| clean(name)).collect();
@@ -459,7 +505,9 @@ fn workspaces_text(workspaces: &[WorkspaceSummary]) -> String {
         .iter()
         .map(|workspace| {
             let mut notes = Vec::new();
-            if workspace.read_only {
+            if let Some(notice) = &workspace.damaged_snapshot {
+                notes.push(format!("read-only: {}", clean(notice)));
+            } else if workspace.read_only {
                 notes.push("read-only (written by a newer Keel)".to_owned());
             }
             if let Some(problem) = &workspace.problem {

@@ -1,11 +1,17 @@
 import { useEffect, useState } from "react";
 import { toastManager } from "@/components/ui/toast";
 import { events, type Executed_Serialize, type NodeId } from "@/lib/bindings.gen";
-import { ask, execute, workspaceSwitches } from "@/lib/core";
+import {
+  ask,
+  closeOutcomeUnknown,
+  type CoreError,
+  execute,
+  isOutcomeUnknown,
+  workspaceSwitches,
+} from "@/lib/core";
 import { affects } from "@/lib/core-events";
 import { useReadOnly } from "@/lib/read-only";
-import { applyEdits, changedLines, remoteEdits } from "./merge";
-import { isCrlfOnly, normalizeBreaks } from "./text";
+import { normalizeBreaks } from "./text";
 
 /** How long typing has to pause before the text is sent. */
 export const SAVE_DELAY_MS = 800;
@@ -13,38 +19,53 @@ export const SAVE_DELAY_MS = 800;
 const SWITCHED = "The workspace was switched before it was sent.";
 const READ_ONLY = "The workspace is read-only.";
 
-export type SaveState = { status: "idle" } | { status: "saving" } | { status: "failed"; message: string };
+export type SaveState =
+  | { status: "idle" }
+  | { status: "saving" }
+  /** `unknown`: it cannot be told whether the save was made. */
+  | { status: "failed"; message: string; unknown: boolean };
 
 /** What the saver asks of the editor that shows the text. */
 export type EditorPort = {
   /**
-   * Brings the change the core made, from the text `base` to the text `remote`, into the text of
-   * the editor, which may hold typing that is not saved yet. Typing is never replaced.
+   * Makes the editor hold `text`, as the core has it: only the part between the common beginning
+   * and the common end of the two texts is replaced, and the replacement is no undo step. The
+   * saver asks this only of an editor that is not being edited.
    */
-  merge(base: string, remote: string): void;
+  show(text: string): void;
 };
 
 /** What the editor tells the saver. */
 export type EditorHost = {
-  /** The editor was created with `text`. */
+  /** The editor was created with `text`; it does not have focus. */
   attach(port: EditorPort, text: string): void;
   /** The editor was removed. */
   detach(port: EditorPort): void;
-  /** The text of the editor is now `text`: typed by the user (`byUser`) or changed by `merge`. */
+  /** The text of the editor is now `text`: typed by the user (`byUser`) or set by `show`. */
   edited(text: string, byUser: boolean): void;
+  /** The editor got focus. */
+  focused(): void;
   /** The editor lost focus. */
   blurred(): void;
 };
 
 /**
- * Sends the description of one item to the core as it is edited, and keeps track of what the core
- * holds.
+ * Sends the description of one item to the core as it is edited, and shows in the editor what the
+ * core holds while it is not being edited. The two texts are never merged.
  *
- * - `baseline` is the text the core is believed to hold: what the last accepted read of the item
- *   showed, or the text of a save the core has acknowledged. Nothing is sent while the text of the
- *   editor equals it (compared with every line break read as `\n`, so a text whose breaks the
- *   editor cannot show is never sent back rewritten without an edit). Whenever the editor differs
- *   from the baseline a save is pending or running.
+ * - The editor is being edited while it has focus, whether or not anything was typed, while a save
+ *   is with the core, or while it holds typed text that is not saved: waiting for the typing pause,
+ *   held back, or refused. Its text then stays exactly as it is, and that text is what is saved. A
+ *   change by someone else is not shown meanwhile, and the next save of typed text replaces it
+ *   whole.
+ * - While the editor is not being edited it takes the newest text of the core over whole, and
+ *   nothing is sent for it. A text that differs only in its line breaks is not taken over.
+ * - `common` is the last text the editor and the core had in common: what the editor was created
+ *   with, took over, or had saved. A text of the editor that differs from it is unsaved (compared
+ *   with every line break read as `\n`, so a text whose breaks the editor cannot show is never sent
+ *   back rewritten without an edit). A read does not move it.
+ * - `latest` is the newest text of the core the saver knows: that of the last read it took, or of
+ *   the last save that was acknowledged. It is what the editor takes over once editing ends.
  * - The text the saver starts with is only what the section was handed: the answer the detail panel
  *   had cached when the section was shown, which may predate changes made while the panel was
  *   closed or another item was open. The saver therefore reads the item itself when it is
@@ -52,61 +73,30 @@ export type EditorHost = {
  *   opening in it, a workspace being opened again), and sends nothing before that first read has
  *   been taken.
  * - The saver then reads the item each time `core-changed` says it may have changed, and numbers
- *   its reads in the order it issues them. `epoch` counts the saver's own sends and answers (it
- *   moves when a save starts and when it ends), and every read remembers the epoch it was issued
- *   in. A read that is delivered in the epoch it was issued in cannot have been overtaken by one of
- *   the saver's writes, and is taken as the core's text: it is dropped only when a read issued
- *   later has been taken already (reads are applied in the order they were issued).
- * - The version of the document is only compared for equality (it is opaque). `baselineVersion` is
- *   the version at which the core held `baseline`: that of the last read that was taken outside a
- *   save, of the read that moved the baseline, or the version the save's answer carries. A read
- *   that is delivered in a later epoch may show the core from before a save: when its version is
- *   `baselineVersion` it shows exactly the state the saver holds and nothing changes, and
- *   otherwise it is not used and the saver reads again at once, in the epoch it is in; that read
- *   is the core's text.
- * - While a save runs, a read cannot be told from the save's own echo or from the state before the
- *   save by its text: someone else may have written the same text, or written it back. Such a read,
- *   one that shows the baseline or the text being sent, changes nothing when it is taken; the saver
- *   notes its version. So does a read that moves the baseline without being taken for a change on
- *   top of the save: its version does not say whether it came before the save's commit or after
- *   it. When the save is acknowledged, a noted version is understood when it is the one the save
- *   answered with (the echo), the one the save started from (no change at all), or the one the
- *   baseline then has; for any other, the saver reads the item once more after the
- *   acknowledgement. That read is issued after the save and is the core's text: when its version is
- *   the save's, the core holds exactly the text of the save and that is the baseline; when it shows
- *   more than the saver holds, the change is merged into the editor and becomes the baseline. When reads
- *   taken during the save had moved the baseline, that read is merged against the last of them, the
- *   text the editor was brought up to, and not against the text of the save. A save's own change of
- *   the core always raises `core-changed`, so a read follows every save as well.
- * - A save is sent only while no read is out. A save that is asked for while one is (typing
- *   pause, blur, the panel closing, the next save of a queue) waits for it: the whole text is sent,
- *   so it has to be built on the core's text, and a change that the read shows is merged into the
- *   editor first (see below), also when the editor is gone by then. Every way a read can end lets
- *   the waiting save go on: it is taken, it equals the baseline, it is not used and the saver reads
- *   again (that read is then waited for), it is overtaken by a newer one that was taken, it is
- *   answered after the workspace was switched (the save then finds that, and offers the text), and
- *   it is answered after the section went away. When the reads a save is waiting for fail or find
- *   no item, the text is kept, the failure is shown with a retry (a toast when the section is
- *   gone), and nothing is sent: the item has to be read again first, which the retry and the next
- *   text typed do. A read that fails while no save waits for it shows nothing (the detail panel
- *   asks the core for the same item and shows its failure), but it leaves the text of the core
- *   unknown too: the next save reads the item again and merges what it shows before it sends.
- * - A taken read that equals the baseline changes nothing, and neither does one that equals the
- *   text of the save that is running while no read has shown the save applied (see above). Any
- *   other taken read is a change by someone else and is merged into the editor (see `remoteEdits`),
- *   also while a save runs; when the editor is gone the same merge is made on the text that was
- *   typed. While a save runs, the core may or may not have applied it when a read is answered, so
- *   such a read is merged against the text it is closer to by lines (`changedLines`), the baseline
- *   or the text being sent (the baseline when it is as close to both): a read that is the text
- *   being sent with someone else's change on top of it is then not merged against the text from
- *   before the save, which would bring the saved lines in twice. Once a read has shown the core
- *   with the save applied (a change on top of it), every read taken after that during the same save
- *   is merged against the one before it, however near it is to the text being sent. When the save
- *   is acknowledged the baseline is the last read taken that way, or else the text of the save,
- *   since the core holds exactly that then, unless a read during the save moved the baseline
- *   without being placed by its version: the baseline then stays the last text a read moved it to
- *   and the read that follows the acknowledgement decides (see above). Anything of someone
- *   else's that the editor took over meanwhile is saved with the next save.
+ *   its reads in the order it issues them; a read is dropped when a read issued later has been
+ *   taken already. `epoch` moves when a save starts and when it ends, and every read remembers the
+ *   epoch it was issued in.
+ * - The version of the document is only compared for equality (it is opaque). No text is taken from
+ *   a read that is delivered while a save runs: it may show the core from before the save or after
+ *   it. When the save is acknowledged, its text is `common` and `latest`, at the version the answer
+ *   carries, and whatever was read before is forgotten; if a read delivered during the save had
+ *   another version, the item is read once more. The same holds for a read that was issued before
+ *   the save ended and is delivered after it: at another version it is not used and the item is
+ *   read again. A save that fails reads once more in the same case. A save's own change of the core
+ *   always raises `core-changed`, so a read follows every save as well.
+ * - A save is sent only while no read is out. A save that is asked for while one is (typing pause,
+ *   blur, the panel closing, the next save of a queue) waits for it, so that an item that is gone
+ *   or a workspace that was switched is found before anything is written; what is sent is the text
+ *   of the editor whatever the read shows. Every way a read can end lets the waiting save go on: it
+ *   is taken, it is not used and the saver reads again (that read is then waited for), it is
+ *   overtaken by a newer one that was taken, it is answered after the workspace was switched (the
+ *   save then finds that, and offers the text), and it is answered after the section went away.
+ *   When the reads a save is waiting for fail or find no item, the text is kept, the failure is
+ *   shown with a retry (a toast when the section is gone), and nothing is sent: the item has to be
+ *   read again first, which the retry and the next text typed do. A read that fails while no save
+ *   waits for it shows nothing (the detail panel asks the core for the same item and shows its
+ *   failure), but it leaves the text of the core unknown too: the next save reads the item again
+ *   before it sends.
  * - The text is sent after typing pauses, when the editor loses focus, when the panel goes away
  *   and when the window is hidden for good. One command runs at a time: what is typed while it
  *   runs is sent after it.
@@ -116,37 +106,40 @@ export type EditorHost = {
  *   a toast when the section goes away; it is sent again once the workspace is writable.
  * - A refused or failed command keeps the text, reports its message and sends nothing more until
  *   the text changes or the user retries. A save that was asked for while it ran goes on when the
- *   text is no longer the refused one.
+ *   text is no longer the refused one. A save whose outcome is not known is kept the same way and
+ *   said as that, never as one that was not made; a retry writes the same text again.
  * - A text that is still unsent when the section goes away is sent for the item it belongs to.
  *   When that cannot be done (the command fails, or the workspace was switched meanwhile and the
- *   item is not in the one that is open) the text is offered to the user in a toast.
+ *   item is not in the one that is open) the text is offered to the user in a toast, which stays
+ *   until it is dismissed. While a save is with the core nothing is offered: that is done once it
+ *   has ended, by how it ended. Where it cannot be told whether the text was saved, the toast says
+ *   that and takes the place of the one `execute` shows, which does not name the item.
  */
 export class DescriptionSaver {
-  private baseline: string;
-  /** The version of the document at which the core held `baseline`; `null` until a read has been taken. */
-  private baselineVersion: string | null = null;
+  private common: string;
+  private latest: string;
+  /** The version of the document at which the core held `latest`; `null` until a read has been taken. */
+  private latestVersion: string | null = null;
   private current: string | null = null;
   private port: EditorPort | null = null;
+  private focus = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private running = false;
   private again = false;
   private failed: { text: string; message: string } | null = null;
+  /**
+   * The latest text whose save has an unknown outcome, until a save is acknowledged. Unlike
+   * `failed` it outlives further typing: the same text typed again is still not known to be unsaved.
+   */
+  private doubt: { text: string; error: CoreError } | null = null;
   private offered: string | null = null;
   private mounted = true;
   private shown: SaveState = { status: "idle" };
   private readonly switches = workspaceSwitches();
-  /** The text of the save that is running. */
-  private sending: string | null = null;
-  /** The text a read showed that was taken for the text of the save that is running with changes on top. */
-  private after: string | null = null;
-  /** The version of the read that showed `after`. */
-  private afterVersion: string | null = null;
-  /** The text and the version of the last save that was acknowledged: the core held exactly that at that version. */
-  private saved: { text: string; version: string } | null = null;
-  /** The versions of the reads taken while a save runs that were not placed by their version: the baseline, the text being sent, or a change that moved the baseline. */
-  private unplaced: string[] = [];
-  /** Whether a read taken while the save runs moved the baseline to a text of someone else's. */
-  private moved = false;
+  /** Whether a save is with the core. */
+  private sending = false;
+  /** The versions of the reads delivered while that save is with the core. */
+  private passed: string[] = [];
   /** Moves when a save starts and when it ends. */
   private epoch = 0;
   /** The number of reads issued, and the number of the newest one that was taken. */
@@ -174,7 +167,8 @@ export class DescriptionSaver {
     private readonly onState: (state: SaveState) => void,
     private readonly delay = SAVE_DELAY_MS,
   ) {
-    this.baseline = initial;
+    this.common = initial;
+    this.latest = initial;
   }
 
   /** The workspace became read-only, or writable again. */
@@ -186,19 +180,23 @@ export class DescriptionSaver {
 
   /** The text of the core as far as the saver knows; what a new editor starts with. */
   held(): string {
-    return this.baseline;
+    return this.latest;
   }
 
   attach(port: EditorPort, text: string) {
     this.port = port;
+    this.focus = false;
     this.current = text;
+    this.common = text;
     // The core's text may have changed between the render that created the editor and now.
-    if (text !== this.baseline) port.merge(text, this.baseline);
+    this.takeOver();
     this.evaluate();
   }
 
   detach(port: EditorPort) {
-    if (this.port === port) this.port = null;
+    if (this.port !== port) return;
+    this.port = null;
+    this.focus = false;
   }
 
   edited(text: string, byUser: boolean) {
@@ -252,7 +250,7 @@ export class DescriptionSaver {
     this.flushWanted = false;
     const message = `The description could not be read before it was saved: ${reason}`;
     this.failed = { text: this.current ?? "", message };
-    this.state({ status: "failed", message });
+    this.state({ status: "failed", message, unknown: false });
     if (!this.mounted) this.offer(message);
   }
 
@@ -262,58 +260,36 @@ export class DescriptionSaver {
       return;
     }
     if (epoch !== this.epoch) {
-      if (version !== this.baselineVersion) this.read();
+      if (version !== this.latestVersion) this.read();
       else this.release();
       return;
     }
     this.taken = number;
     if (number > this.unknownFrom) this.ready = true;
-    if (this.sending === null && this.saved?.version === version) {
-      // The core is exactly at the commit of the last save, whatever the baseline was taken to be.
-      this.baseline = this.saved.text;
-      this.baselineVersion = version;
-      this.release();
-      return;
-    }
-    if (this.sending === null) {
-      this.baselineVersion = version;
-    } else if (value === this.baseline || value === this.sending) {
-      this.unplaced.push(version);
-    }
-    if (this.sending !== null && this.after === null && value === this.sending) {
-      // The save's own write or someone else's write of the same text: the version the save
-      // answers with tells which, so nothing is taken from this read until then.
-    } else if (value !== this.baseline) {
-      // Once a read has shown the core with the save applied (`after`), the core stays ahead of it:
-      // every later read is built on that one, the baseline.
-      const onSave =
-        this.after === null &&
-        this.sending !== null &&
-        changedLines(this.sending, value) < changedLines(this.baseline, value);
-      const previous = onSave ? (this.sending as string) : this.baseline;
-      // A read that moved the baseline and was not taken for a change on top of the save is not
-      // placed by its version either, before the save's commit or after it.
-      if (this.sending !== null && this.after === null && !onSave) this.unplaced.push(version);
-      this.baseline = value;
-      this.baselineVersion = version;
-      this.moved = true;
-      this.after = onSave || this.after !== null ? value : null;
-      this.afterVersion = this.after === null ? null : version;
-      if (this.port) this.port.merge(previous, value);
-      else if (this.current !== null) this.current = this.mergeText(previous, value, this.current);
+    if (this.sending) {
+      this.passed.push(version);
+    } else {
+      this.latest = value;
+      this.latestVersion = version;
     }
     this.release();
   }
 
-  /** The merge of a change of the core into typed text when there is no editor to make it in. */
-  private mergeText(base: string, remote: string, typed: string): string {
-    const local = normalizeBreaks(typed);
-    const merged = applyEdits(local, remoteEdits(normalizeBreaks(base), local, normalizeBreaks(remote)));
-    return isCrlfOnly(typed) ? merged.replaceAll("\n", "\r\n") : merged;
+  /**
+   * An editor that is not being edited takes the newest text of the core over. `show` reports the
+   * text the editor then holds through `edited`, so this is not called from there: the editor
+   * cannot be changed from within its own report of a change.
+   */
+  private takeOver() {
+    if (!this.port || this.focus || this.sending || this.dirty()) return;
+    if (normalizeBreaks(this.latest) === normalizeBreaks(this.common)) return;
+    this.common = this.latest;
+    this.port.show(this.latest);
   }
 
   /** Nothing is held back any more: sends what was asked for, or looks at what is typed. */
   private release() {
+    this.takeOver();
     if (this.flushWanted) {
       this.flushWanted = false;
       void this.flush();
@@ -322,7 +298,13 @@ export class DescriptionSaver {
     }
   }
 
+  focused() {
+    this.focus = true;
+  }
+
   blurred() {
+    this.focus = false;
+    this.takeOver();
     void this.flush();
   }
 
@@ -354,7 +336,8 @@ export class DescriptionSaver {
       () => {},
     );
     this.listening = null;
-    if (!this.dirty()) return;
+    // A save that is with the core has not failed yet: `flush` offers what it leaves unsaved.
+    if (this.sending || !this.dirty()) return;
     if (this.readOnly) {
       this.offer(READ_ONLY);
       return;
@@ -375,7 +358,7 @@ export class DescriptionSaver {
   };
 
   private dirty(): boolean {
-    return this.current !== null && normalizeBreaks(this.current) !== normalizeBreaks(this.baseline);
+    return this.current !== null && normalizeBreaks(this.current) !== normalizeBreaks(this.common);
   }
 
   private evaluate() {
@@ -405,9 +388,12 @@ export class DescriptionSaver {
       for (;;) {
         this.again = false;
         // The workspace may have turned read-only while the last save ran: what was typed since
-        // stays dirty, not marked as failed, and is sent when `setReadOnly(false)` looks at it
-        // (`deactivate` has offered it by then when the section went away).
-        if (this.readOnly) return;
+        // stays dirty, not marked as failed, and is sent when `setReadOnly(false)` looks at it.
+        // After the section has gone nothing looks at it again, so it is offered here.
+        if (this.readOnly) {
+          if (!this.mounted && this.dirty()) this.offer(READ_ONLY);
+          return;
+        }
         const text = this.current;
         if (text === null || !this.dirty() || text === this.failed?.text) return;
         if (this.waitForRead()) return;
@@ -416,55 +402,42 @@ export class DescriptionSaver {
           return;
         }
         this.state({ status: "saving" });
-        this.sending = text;
-        this.saved = null;
-        this.unplaced = [];
-        this.moved = false;
-        const startedAt = this.baselineVersion;
+        this.sending = true;
+        this.passed = [];
         this.epoch += 1;
         let executed: Executed_Serialize;
         try {
           executed = await execute({ type: "set_description", id: this.itemId, text });
         } catch (error) {
-          this.sending = null;
-          this.after = null;
-          this.afterVersion = null;
-          this.unplaced = [];
-          this.moved = false;
+          this.sending = false;
           this.epoch += 1;
           const message = error instanceof Error ? error.message : String(error);
+          if (isOutcomeUnknown(error)) this.doubt = { text, error };
           this.failed = { text, message };
-          this.state({ status: "failed", message });
-          // A save asked for while this one ran is for text that is not the refused text.
-          if (this.again && this.current !== text) continue;
-          if (!this.mounted) this.offer(message);
+          this.state({ status: "failed", message, unknown: isOutcomeUnknown(error) });
+          // What was typed may have been taken back while the save ran.
+          this.takeOver();
+          if (this.passed.some((version) => version !== this.latestVersion)) this.read();
+          // A save asked for while this one ran, or the section going away meanwhile, is for text
+          // that is not the refused text.
+          if ((this.again || !this.mounted) && this.dirty() && this.current !== text) continue;
+          // A text taken back to the stored one is unsent only while an unknown save leaves open
+          // what is stored.
+          if (!this.mounted && (this.dirty() || this.doubt)) this.offer(message);
           return;
         }
-        this.sending = null;
+        this.sending = false;
         this.epoch += 1;
-        this.saved = { text, version: executed.version };
-        const heldAt = this.after === null ? executed.version : this.afterVersion;
-        const unsure = this.unplaced.some(
-          (version) => version !== executed.version && version !== heldAt && version !== startedAt,
-        );
-        // When a read that is not understood follows, the editor has been brought up to the last text
-        // a read moved the baseline to, and the read is merged against that one.
-        const keep = unsure && this.moved && this.after === null;
-        if (!keep) {
-          this.baseline = this.after ?? text;
-          this.baselineVersion = heldAt;
-        }
-        this.after = null;
-        this.afterVersion = null;
-        this.unplaced = [];
-        this.moved = false;
-        // A read that showed the baseline or the text sent, at a version the answer does not account
-        // for, may have been someone else's write that landed after the save: only a read issued
-        // now shows what the core holds.
-        if (unsure) this.read();
+        this.common = text;
+        this.latest = text;
+        this.latestVersion = executed.version;
+        // A read at another version may show someone else's write that landed after the save:
+        // only a read issued now tells what the core holds.
+        if (this.passed.some((version) => version !== executed.version)) this.read();
         this.failed = null;
+        this.doubt = null;
         this.state({ status: "idle" });
-        if (!this.again) {
+        if (!this.again && this.mounted) {
           this.evaluate();
           return;
         }
@@ -498,14 +471,24 @@ export class DescriptionSaver {
     const text = this.current ?? "";
     if (text === this.offered) return;
     this.offered = text;
-    toastManager.add({
+    // A text typed back to the stored one after an unknown save may or may not be what is stored.
+    const doubt = this.doubt && (this.doubt.text === text || !this.dirty()) ? this.doubt.error : null;
+    if (doubt) closeOutcomeUnknown(doubt);
+    // A toast has one action: once the text is copied, it is the one that dismisses.
+    const dismiss = { children: "Dismiss", onClick: () => toastManager.close(id) };
+    const copy = () =>
+      void navigator.clipboard.writeText(text).then(
+        () => toastManager.update(id, { actionProps: dismiss }),
+        (error: unknown) => console.error("Keel: cannot copy the text", error),
+      );
+    const id: string = toastManager.add({
       type: "error",
-      title: `The description of ${this.itemKey} was not saved`,
+      title: doubt
+        ? `It is not known whether the description of ${this.itemKey} was saved`
+        : `The description of ${this.itemKey} was not saved`,
       description: reason,
-      actionProps: {
-        children: "Copy text",
-        onClick: () => void navigator.clipboard.writeText(text),
-      },
+      timeout: 0,
+      actionProps: text ? { children: "Copy text", onClick: copy } : dismiss,
     });
   }
 }

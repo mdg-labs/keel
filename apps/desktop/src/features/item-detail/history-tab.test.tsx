@@ -12,10 +12,13 @@ import {
   GONE,
   LEGACY,
   people,
+  sized,
   TODO,
   workflows,
 } from "@/features/history/test-fixtures";
+import { formatLocalDate } from "@/features/history/format-time";
 import { HISTORY_PAGE_SIZE } from "@/features/history/use-history-pages";
+import { renderApp } from "@/features/shell/render-app";
 import { SKELETON_DELAY_MS } from "@/features/shell/states";
 import { installMatchMedia } from "@/test/match-media";
 import { node } from "@/test/mock-core";
@@ -57,6 +60,39 @@ afterEach(async () => {
 });
 
 describe("the history tab", () => {
+  it("says each entry once, with its icon, in the panel the project route opens", async () => {
+    const core = seed();
+    core.state.projects.push(node("p1", "project", "KEEL", "Keel"));
+    core.state.histories.set("t1", [
+      entry("add_attachment", [sized("attachments", { added: 1, removed: 0 })]),
+      entry("set_description", [sized("description", { added: 420, removed: 0 })]),
+      entry("update_item", [change("priority", "urgent", "high")]),
+      entry("create_item", [
+        change("due_date", null, "2026-04-02"),
+        change("id", null, "01a2c67f-0000-7000-8000-000000000000"),
+        change("key", null, "KEEL-1"),
+        change("kind", null, "task"),
+      ]),
+    ]);
+    await renderApp("/projects/p1/list?item=t1");
+    await page.getByRole("tab", { name: "History" }).click();
+    await expect.element(text("Showing 4 of 4")).toBeInTheDocument();
+    const said = [...document.querySelectorAll("[data-slot=history-entry]")].map((shown) =>
+      [...shown.querySelectorAll(":scope > div > p, ul > li")].map((line) => line.textContent),
+    );
+    expect(said).toEqual([
+      ["Added an attachment"],
+      ["Edited the description (420 characters longer: 420 added, 0 removed)"],
+      ["Priority: urgent → high"],
+      ["Created the item", `Due date: ${formatLocalDate("2026-04-02")}`],
+    ]);
+    const icons = [...document.querySelectorAll("[data-slot=history-entry] > div:first-child > svg")].map(
+      (icon) => icon.getAttribute("class")?.match(/lucide-([\w-]+)/)?.[1],
+    );
+    expect(icons).toEqual(["paperclip", "pencil", "pencil", "plus"]);
+  });
+
+
   it("shows a loading state, then the entries newest first", async () => {
     const core = seed();
     core.state.histories.set("t1", [
@@ -76,7 +112,7 @@ describe("the history tab", () => {
     const kinds = [...document.querySelectorAll("[data-slot=history-entry] p")].map(
       (command) => command.textContent,
     );
-    expect(kinds).toEqual(["Changed the status", "Created the item"]);
+    expect(kinds).toEqual(["Status: To do → Legacy (deleted)", "Created the item"]);
     await expect.element(text("Showing 2 of 2")).toBeInTheDocument();
     await expect.element(loadOlder()).not.toBeInTheDocument();
   });

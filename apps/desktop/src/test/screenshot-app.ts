@@ -26,7 +26,7 @@ import { setViewport } from "@/test/viewport";
 export type ScreenshotTheme = "light" | "dark";
 export const SCREENSHOT_THEMES: readonly ScreenshotTheme[] = ["light", "dark"];
 
-/** Wide enough for the sidebar and for the properties rail of the detail panel (docs/design.md). */
+/** Wide enough for the sidebar and, beside it, the 720 px detail panel (docs/design.md). */
 const WIDTH = 1280;
 const HEIGHT = 800;
 

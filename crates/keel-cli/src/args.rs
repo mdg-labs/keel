@@ -31,8 +31,9 @@ Output:
   (validation, not_found, read_only, conflict, storage), `usage` for exit code 2 (an unknown
   command or option, a value that is not valid, options that contradict each other, a bad
   environment variable) or `output` when the output cannot be written. A note that is not an
-  error (a workspace written by a newer Keel, opened read-only; a repair the open made or could
-  not make) is told once the workspace is open, before the answer and also when the command then
+  error (a workspace written by a newer Keel, or one whose newest snapshot is damaged or of
+  another workspace, opened read-only; a repair the open made or could not make) is told once the
+  workspace is open, before the answer and also when the command then
   fails: a `keel: note: ...` line, or with --json one {\"kind\": \"note\", \"message\": ...}
   object per line. With --json, standard error is then zero or more note objects and, last, the
   error if there is one; its kind is never `note`. Text output shows a title, name or description
@@ -48,8 +49,12 @@ Environment:
 Reading changes no task and writes no person. Like the app, opening a workspace migrates a
 document of an older version (after writing a backup of it to `backups` in the data folder; if
 that cannot be written, nothing is migrated and the command fails), repairs the states a merge
-left (a commit of the system author, reported in a note) and rebuilds an index that is missing. While an older Keel has that workspace
-open for writing, it is not migrated: it opens read-only, with a note that names that process.
+left (a commit of the system author, reported in a note) and rebuilds an index that is missing.
+While an older Keel has that workspace open for writing, it is not migrated: it opens read-only,
+with a note that names that process. If another process holds on to a workspace that is still to
+be migrated without being recognised like that (an older Keel that is still opening it, for
+example), the open fails instead and changes nothing: close that process, or wait for it, and run
+the command again.
 
 Writing: every project and task command that changes something runs as the agent (--agent) and
 the client `cli`, and is one commit of the core, so it happens as a whole or not at all. The
@@ -58,7 +63,12 @@ command that is refused or changes nothing writes no person. Names and keys are 
 core, and what a value may be is the core's rule: a refusal is printed as the core words it, with
 exit code 1. Deletes are soft: `keel project restore` and `keel task restore` bring back what a
 delete took, and `keel task undepend` removes a dependency that `keel task depend` adds again. A
-workspace written by a newer Keel is read-only and refuses every write. With
+workspace written by a newer Keel is read-only and refuses every write. So is one whose newest
+snapshot is damaged, or belongs to another workspace, while an older one loads: it is opened
+from the older one, with a note that names the file and says that changes made after the older
+snapshot may be missing, and `keel workspace list` marks it read-only with that reason. When no
+workspace name matches --workspace and there is such a workspace, the error says that the name
+may be among what is missing: name the workspace by its ID. With
 --json a write prints one JSON value that says whether anything changed (`changed`); a command
 that changed nothing says so and exits with 0. `keel task create` with a description is two
 commands of the core (the task, then its description): when the second fails the task exists, the
@@ -178,7 +188,11 @@ impl Command {
             ),
             Self::Task { command } => !matches!(
                 command,
-                TaskCommand::List(_) | TaskCommand::Show { .. } | TaskCommand::Children { .. }
+                TaskCommand::List(_)
+                    | TaskCommand::Show { .. }
+                    | TaskCommand::Children { .. }
+                    | TaskCommand::Attachments { .. }
+                    | TaskCommand::Attachment { .. }
             ),
             Self::Exec(args) => !args.list,
             Self::Import { .. } => true,
@@ -300,6 +314,35 @@ pub enum TaskCommand {
     Depend(TaskDependArgs),
     /// Take away a dependency (add it again with `keel task depend`)
     Undepend(TaskDependArgs),
+    /// Attach a file to a task (at most 100 MiB); the workspace keeps a copy
+    Attach {
+        /// The task's key (KEEL-7) or ID
+        task: String,
+        /// The file to attach, under its own name
+        file: PathBuf,
+    },
+    /// List the attachments of a task
+    Attachments {
+        /// The task's key (KEEL-7) or ID
+        task: String,
+    },
+    /// Write the content of one attachment of a task to a file
+    Attachment {
+        /// The task's key (KEEL-7) or ID
+        task: String,
+        /// The attachment, by its file name or SHA-256
+        name: String,
+        /// The file to write; one that is there is replaced
+        #[arg(short, long, value_name = "FILE")]
+        output: PathBuf,
+    },
+    /// Take an attachment off a task (the workspace keeps its content)
+    Detach {
+        /// The task's key (KEEL-7) or ID
+        task: String,
+        /// The attachment, by its file name or SHA-256
+        name: String,
+    },
     /// Delete a task and what is below it (it can be restored with `keel task restore`)
     Delete {
         /// The task's key (KEEL-7) or ID
@@ -373,9 +416,10 @@ pub struct ImportCsvArgs {
     /// The project the tasks are created in (key prefix, name or ID)
     #[arg(long, value_name = "KEY")]
     pub project: String,
-    /// Read a column as this target: key, title, type, parent, status, assignees, start, due,
-    /// description or a field of the project (field:NAME for a field named like one of those).
-    /// With no target (COLUMN=) the column is not read. Repeat for several columns
+    /// Read a column as this target: key, title, type, parent, status, priority, assignees,
+    /// start, due, description or a field of the project (field:NAME for a field named like one
+    /// of those, so field:priority for a field called priority). With no target (COLUMN=) the
+    /// column is not read. Repeat for several columns
     #[arg(long, value_name = "COLUMN=TARGET", value_parser = parse_mapping)]
     pub map: Vec<CsvColumnMapping>,
     /// What separates the cells, , or ; [default: read from the header line]

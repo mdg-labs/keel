@@ -30,6 +30,25 @@ export function isOpenableUrl(text: string): boolean {
   return host !== "";
 }
 
+/** How many characters at the end of an address are kept when its middle is cut. */
+const ADDRESS_END = 8;
+
+/**
+ * An address as it is shown at rest, in three parts: the host, the middle that is cut where the
+ * address does not fit, and the end that is always kept. `https://` is left out, as it takes the
+ * room of the host and the path; any other scheme stays with the host. A middle too short to be
+ * worth cutting is left to the end. The host ends at a backslash too, as a browser reads an `http`
+ * address: what follows it names no site.
+ */
+export function splitAddress(address: string): [string, string, string] {
+  const found = /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)([/\\]*[^/\\?#]*)([\s\S]*)$/u.exec(address);
+  const [, scheme = "", authority = "", path = address] = found ?? [];
+  const host = (scheme === "https://" ? "" : scheme) + authority;
+  const characters = Array.from(path);
+  const cut = characters.length > ADDRESS_END + 3 ? characters.length - ADDRESS_END : 0;
+  return [host, characters.slice(0, cut).join(""), characters.slice(cut).join("")];
+}
+
 /**
  * What an item holds for a field. `unreadable` is the core's answer (`unreadable_fields` of the
  * item): a stored value the core does not read for the field's current type. Otherwise the stored
@@ -55,6 +74,11 @@ export function liveOptions(field: FieldDef_Serialize) {
 export function optionLabel(field: FieldDef_Serialize, id: string): string {
   const option = field.options.find((candidate) => candidate.id === id);
   return option && !option.tombstone ? option.name : `${option?.name ?? "Unknown option"} (deleted)`;
+}
+
+/** The name of a value button: the field's, followed by the value it shows. */
+export function valueName(field: string, shown: string | null): string {
+  return shown === null ? field : `${field}: ${shown}`;
 }
 
 /**

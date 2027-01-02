@@ -13,6 +13,7 @@ import type {
   FieldDef_Serialize,
   FieldOption_Serialize,
 } from "@/lib/bindings.gen";
+import { isOutcomeUnknown } from "@/lib/core";
 import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand } from "@/lib/use-core";
 import { DeleteDialog } from "./delete-dialog";
@@ -198,8 +199,8 @@ function OptionRow({
 /**
  * The row that adds an option last; a refusal of the core shows under the input, and editing the
  * input clears it. The input is
- * cleared after an add only while it still holds the name that was sent, so that the next name
- * typed while the add runs stays.
+ * cleared after an add, and after one whose outcome is not known, only while it still holds the
+ * name that was sent, so that the next name typed while the add runs stays.
  */
 function AddOptionRow({ field }: { field: FieldDef_Serialize }) {
   const command = useCoreCommand();
@@ -215,7 +216,13 @@ function AddOptionRow({ field }: { field: FieldDef_Serialize }) {
       await command.mutateAsync({ type: "add_field_option", field: field.id, name: sent, after: null });
       setName((current) => (current === sent ? "" : current));
     } catch (failure) {
-      setError(refusalOf(failure));
+      if (!isOutcomeUnknown(failure)) {
+        setError(refusalOf(failure));
+        return;
+      }
+      // The option may be there, so Enter does not send it again.
+      setName((current) => (current === sent ? "" : current));
+      setError(`It is not known whether "${sent}" was added: ${failure.message}`);
     }
   }
 

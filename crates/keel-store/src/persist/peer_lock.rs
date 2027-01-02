@@ -1,4 +1,5 @@
-//! Who may write: the workspace lock every open process holds, and the peer slots.
+//! Who may write: the workspace lock open processes hold, the turn to migrate, and the peer
+//! slots.
 //!
 //! Two Loro replicas that write with one peer ID cannot merge: each rejects the other's changes
 //! as reusing operation IDs. So a peer ID is held by one process at a time, through an OS file
@@ -31,6 +32,9 @@
 //! takes the locks shared and lets them go at once, so two processes that look do not see each
 //! other as holders, and it creates no file.
 //!
+//! A slot shows an older build that already writes. One that is still opening holds only the
+//! workspace lock, so a migrating open takes that exclusively (see the `persist` module docs).
+//!
 //! # Waiting for a lock
 //!
 //! A lock that is released a moment late is waited for. On Unix a child process that is forked
@@ -40,7 +44,13 @@
 //! of the caller has passed, and always with at least one attempt:
 //!
 //! * Shared (an open): [`SHARED_WAIT`], because what holds it exclusively is another
-//!   process's creation or compaction, which is short.
+//!   process's creation, compaction or migration, which is short.
+//! * Exclusive (a migrating open): as long as the shared one, since the shares it waits for are
+//!   those of opens that are reading the document or have found the migration pending.
+//! * A call of a store that stands aside and keeps no share between calls: a backup waits
+//!   [`SHARED_WAIT`] for one, taking in changes does not wait.
+//! * The turn to migrate (`migration.lock`): [`MIGRATION_WAIT`], because what holds it is a
+//!   whole migration, its wait for the workspace included.
 //! * Exclusive (a compaction, a creation): [`EXCLUSIVE_WAIT`], much shorter, because the
 //!   usual holder is another process that has the workspace open and keeps its share for as
 //!   long as it is open, so a refusal is the common answer and the wait is only the price of
@@ -85,8 +95,11 @@ fn open_lock_file(path: &Path) -> Result<File> {
         .map_err(|err| io_err(path, &err))
 }
 
-/// How long an open waits for the workspace lock to be released by a creation or a compaction.
+/// How long an open waits for the workspace lock to be released by a creation, a compaction or a
+/// migration, and a migrating open for the other shares of it to go.
 pub(crate) const SHARED_WAIT: Duration = Duration::from_secs(2);
+/// How long a migrating open waits for another one to be done.
+pub(crate) const MIGRATION_WAIT: Duration = Duration::from_secs(10);
 /// How long a compaction or a creation waits for the other shares of the workspace lock to go.
 pub(crate) const EXCLUSIVE_WAIT: Duration = Duration::from_millis(250);
 /// How long the share a compaction or a finished creation let go of is waited for.
@@ -104,7 +117,8 @@ const POLL: Duration = Duration::from_millis(5);
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LockWaits {
-    /// An open takes the lock shared.
+    /// An open takes the lock shared, and a migrating one takes it exclusively; the backup of a
+    /// store that stands aside takes it shared.
     pub shared: Duration,
     /// A compaction and a creation take it exclusively.
     pub exclusive: Duration,
@@ -182,10 +196,27 @@ fn lock_for(
     }
 }
 
-/// Takes the workspace lock shared, waiting up to `wait` for it. Every open process holds it, so
-/// a process that holds it exclusively knows that no other one has the workspace open.
+/// Takes the lock at `path` shared, waiting up to `wait` for it. For the workspace lock: every
+/// open process holds it, so a process that holds it exclusively knows that no other one has the
+/// workspace open, but for one that stands aside (see the `persist` module docs), which writes
+/// nothing and holds it only while it reads.
 pub(crate) fn lock_shared(path: &Path, wait: Duration) -> Result<File> {
-    lock_for(path, wait, File::try_lock_shared)?.ok_or(StoreError::WorkspaceLocked)
+    lock_shared_within(path, wait)?.ok_or(StoreError::WorkspaceLocked)
+}
+
+/// Takes `path` shared, waiting up to `wait` for it; `None` when another handle still holds it
+/// exclusively then.
+pub(crate) fn lock_shared_within(path: &Path, wait: Duration) -> Result<Option<File>> {
+    lock_for(path, wait, File::try_lock_shared)
+}
+
+/// Takes the lock at `path` that lets one open at a time migrate, waiting up to
+/// [`MIGRATION_WAIT`] for it.
+pub(crate) fn take_migration_turn(path: &Path) -> Result<File> {
+    lock_exclusive(path, MIGRATION_WAIT)?.ok_or_else(|| StoreError::Io {
+        path: path.display().to_string(),
+        message: "another process is still migrating the workspace; open it again".to_owned(),
+    })
 }
 
 /// Takes `path` exclusively, waiting up to `wait` for it; `None` when another handle still

@@ -57,6 +57,10 @@ const LAST_DONE = `invalid: status ${DONE} is the last live Done status`;
 async function pickFromMenu(row: string, item: string) {
   await page.getByRole("button", { name: `${row} actions`, exact: true }).click();
   await page.getByRole("menuitem", { name: item, exact: true }).click();
+  // The menu can outlast the click that opens a dialog. One that goes while nothing has the focus,
+  // as after a dialog's submit button is disabled, focuses its trigger, whose tooltip then takes the
+  // next Escape. The DOM is asked, since a modal dialog hides the menu from queries by role.
+  await expect.poll(() => document.querySelector("[data-slot=menu-popup]")).toBeNull();
 }
 
 /** Holds the command `type` until the returned function is called. */

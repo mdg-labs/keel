@@ -39,7 +39,7 @@ use keel_core::{
 use crate::common::{TempDir, author, config_for, copy_dir, person};
 use crate::support::checks;
 use crate::support::collide::{Case, Op, Setup, command_for, inside};
-use crate::support::generator::{FIELD_TYPES, World, command, seed, world};
+use crate::support::generator::{FIELD_TYPES, World, command, pooled, seed, world};
 
 /// The setup's clock starts here (`common::config_for`); a replica's clock starts a million
 /// milliseconds later, past everything the setup wrote.
@@ -140,6 +140,9 @@ pub struct Stats {
     pub cases_with_tolerated: u64,
     /// Cases that ended with a dependency on a cycle (a marker `DependencyCycle`), on replica 0.
     pub cases_with_dependency_cycles: u64,
+    /// Cases that ended with a node that stores one content twice (two replicas attached it
+    /// concurrently), on replica 0.
+    pub cases_with_repeated_attachment: u64,
     /// Cases that ended with a live node whose parent is deleted (a node moved or created below
     /// a node another replica deleted), the state of ARCHITECTURE.md section 4.1 that is shown
     /// under the nearest live ancestor.
@@ -198,6 +201,7 @@ impl Stats {
             cases_with_markers: 0,
             cases_with_tolerated: 0,
             cases_with_dependency_cycles: 0,
+            cases_with_repeated_attachment: 0,
             cases_with_deleted_nodes: 0,
             agent_commands: 0,
             cases_with_agent_commands: 0,
@@ -241,6 +245,7 @@ impl Stats {
         self.cases_with_markers += other.cases_with_markers;
         self.cases_with_tolerated += other.cases_with_tolerated;
         self.cases_with_dependency_cycles += other.cases_with_dependency_cycles;
+        self.cases_with_repeated_attachment += other.cases_with_repeated_attachment;
         self.cases_with_deleted_nodes += other.cases_with_deleted_nodes;
         self.agent_commands += other.agent_commands;
         self.cases_with_agent_commands += other.cases_with_agent_commands;
@@ -312,6 +317,7 @@ fn open_replica(
         dir: dir.to_path_buf(),
         name: None,
         read_only: false,
+        damaged_snapshot: None,
         problem: None,
     };
     let identity = AgentIdentity::new("Claude", client_of(at))?;
@@ -438,10 +444,10 @@ pub fn setup_run(core: &mut Core, command: Command) -> Result<bool, String> {
     }
 }
 
-/// Builds the starting workspace: the generator's seed workspace, then what `setup` asks for and
-/// two saved views.
+/// Builds the starting workspace: the generator's seed workspace, then what `setup` asks for, two
+/// saved views and, unless `setup` deletes the seed project, two attachments on it.
 fn build_base(core: &mut Core, setup: &Setup) -> Result<(), String> {
-    seed(core);
+    let alpha = seed(core);
     let mut counter = 0;
     let run_op = |core: &mut Core, op: Op, counter: &mut u32| -> Result<(), String> {
         if let Some(next) = command(&world(core), counter, op) {
@@ -460,9 +466,10 @@ fn build_base(core: &mut Core, setup: &Setup) -> Result<(), String> {
         run_op(core, [4, at, 1, 1], &mut counter)?;
     }
     // Two views of the workspace, for the view commands to aim at from the first round (a
-    // reorder needs two). They are written by the first wave of items, in the same commit, or
-    // together when there are none, so that the setup makes at most one commit more: the
-    // history of every commit is derived at every index rebuild.
+    // reorder needs two), and two attachments for the removals to aim at. They are written in
+    // one commit, with the first wave of items the core accepts as a whole, or else after the
+    // waves, so that the setup makes at most one commit more: the history of every commit is
+    // derived at every index rebuild.
     let new_view = |name: &str| Command::CreateView {
         name: name.to_owned(),
         kind: ViewKind::List,
@@ -472,7 +479,13 @@ fn build_base(core: &mut Core, setup: &Setup) -> Result<(), String> {
         group_by: None,
         columns: Vec::new(),
     };
-    let mut base_views = Some(vec![new_view("First view"), new_view("Second view")]);
+    let attached = |content: u8| Command::AddAttachment {
+        node: alpha,
+        sha256: pooled(content),
+        file_name: format!("pool-{content}.txt"),
+        media_type: "text/plain".to_owned(),
+    };
+    let mut base_views = vec![new_view("First view"), new_view("Second view")];
     for at in 0..setup.fields {
         let kind = u8::try_from(FIELD_TYPES.len()).unwrap();
         run_op(core, [26, (at + 3) % kind, at, at], &mut counter)?;
@@ -486,29 +499,40 @@ fn build_base(core: &mut Core, setup: &Setup) -> Result<(), String> {
             run_op(core, op, &mut counter)?;
         }
     }
+    // `AddAttachment` refuses a deleted project, and a batch is refused as a whole.
+    if world(core)
+        .projects
+        .iter()
+        .any(|project| project.id == alpha && project.is_live())
+    {
+        base_views.extend([attached(0), attached(1)]);
+    }
+    let mut base_views = Some(base_views);
     for wave in setup.item_selectors().chunks(12) {
         let world = world(core);
-        let mut creates: Vec<Command> = wave
+        let creates: Vec<Command> = wave
             .iter()
             .filter_map(|[b, c, d]| command(&world, &mut counter, [8, *b, *c, *d]))
             .collect();
         if creates.is_empty() {
             continue;
         }
-        creates.extend(base_views.take().into_iter().flatten());
+        let mut commands = creates.clone();
+        commands.extend(base_views.iter().flatten().cloned());
         // A wave the core refuses as a whole is run command by command, so that what it accepts
         // is still made.
-        let batch = Command::Batch {
-            commands: creates.clone(),
-        };
-        if !setup_run(core, batch)? {
+        if setup_run(core, Command::Batch { commands })? {
+            base_views = None;
+        } else {
             for create in creates {
                 setup_run(core, create)?;
             }
         }
     }
-    if let Some(commands) = base_views {
-        setup_run(core, Command::Batch { commands })?;
+    if let Some(commands) = base_views
+        && !setup_run(core, Command::Batch { commands })?
+    {
+        return Err("the core refused the views or attachments of the setup".to_owned());
     }
     Ok(())
 }

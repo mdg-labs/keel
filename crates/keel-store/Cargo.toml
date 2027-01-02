@@ -29,5 +29,13 @@ thiserror = "2.0.21"
 # zip-rs organization.
 zip = { version = "9.10.1", default-features = false }
 
+[target.'cfg(windows)'.dependencies]
+# Tells which folder a path leads to (volume serial number and file index of an open handle), for
+# the rule that keeps a written file out of the workspace folder: the standard library gives
+# neither on stable, and the workspace forbids unsafe code of its own. Already in the lockfile and
+# the shipped notices (Tauri's graph), so the lockfile gains no crate. Unlicense or MIT;
+# maintained by BurntSushi.
+winapi-util = "0.1.11"
+
 [lints]
 workspace = true

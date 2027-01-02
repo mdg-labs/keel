@@ -13,7 +13,7 @@ import {
   ComboboxTrigger,
 } from "@/components/ui/combobox";
 import { Popover, PopoverPopup, PopoverTrigger } from "@/components/ui/popover";
-import { Select, SelectItem, SelectPopup, SelectPrimitive } from "@/components/ui/select";
+import { Select, SelectBareTrigger, SelectItem, SelectPopup } from "@/components/ui/select";
 import type { LocalDate, PersonId, Person_Serialize } from "@/lib/bindings.gen";
 import { DELETED_PERSON } from "./assignees";
 
@@ -89,7 +89,7 @@ export function ChoiceChip({
       }}
       value={value}
     >
-      <SelectPrimitive.Trigger
+      <SelectBareTrigger
         render={
           <ChipButton
             aria-describedby={describedBy}
@@ -101,7 +101,7 @@ export function ChoiceChip({
         }
       >
         {chosen ? <span className="min-w-0 truncate">{chosen.label}</span> : <Empty property={property} />}
-      </SelectPrimitive.Trigger>
+      </SelectBareTrigger>
       <SelectPopup alignItemWithTrigger={false}>
         {choices.map((choice) => (
           <SelectItem key={choice.value} value={choice.value}>

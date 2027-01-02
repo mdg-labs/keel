@@ -3,6 +3,7 @@
 //! Commands and events are registered on a tauri-specta builder, which also generates their
 //! TypeScript bindings (`apps/desktop/src/lib/bindings.gen.ts`, ADR-0008).
 
+mod attachments;
 mod commands;
 mod export;
 mod hazard;
@@ -67,6 +68,10 @@ fn bindings<R: Runtime>() -> Builder<R> {
             import::import_csv_plan,
             import::import_csv_apply,
             import::import_csv_discard,
+            attachments::attachment_add,
+            attachments::attachment_open::<R>,
+            attachments::attachment_save,
+            attachments::attachment_missing,
             hazard::data_dir_hazard,
         ])
         .events(collect_events![CoreChanged])
@@ -110,7 +115,8 @@ fn host<R: Runtime>(
 /// and installs a package only when it is signed with the matching private key. The dialog plugin
 /// gives the native save and open dialogs, which answer with a path; reading and writing the file
 /// is the shell's, so the webview gets no file-system permission. The opener plugin opens web
-/// links and shows an exported file in its folder.
+/// links and shows an exported file in its folder; the shell also uses it to open the copy of an
+/// attachment, which needs no permission of the webview.
 fn plugins<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder
         .plugin(

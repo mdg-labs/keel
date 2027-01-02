@@ -5,8 +5,10 @@ mod common;
 
 use std::fs;
 
-use common::{Out, TempDir, create, keel, person, project, run_keel};
-use keel_core::{Core, Query, QueryResult};
+use common::{
+    Out, TempDir, config_for, copy_dir, create, folder, keel, other, person, project, run, run_keel,
+};
+use keel_core::{Command, Core, FieldType, Query, QueryResult};
 use serde_json::json;
 
 /// A workspace "Home" with the project `Keel` and the person Bea.
@@ -324,6 +326,107 @@ fn an_empty_map_target_leaves_the_column_out() {
 }
 
 #[test]
+fn a_problem_that_map_puts_right_says_which_map_to_give() {
+    let data = TempDir::new();
+    let mut core = home(&data);
+    // Two fields of one name are what a merge of two copies can produce; a command refuses the
+    // second.
+    copy_dir(&folder(&data, "Home"), &data.path("copy"));
+    // Another author, so that the two copies write as different peers.
+    let mut copy = Core::open(&data.path("copy"), config_for(other(), 2)).unwrap();
+    let field = |name: &str| Command::CreateField {
+        name: name.to_owned(),
+        field_type: FieldType::Number,
+        options: Vec::new(),
+    };
+    run(&mut core, field("Points"));
+    copy.execute(&other(), field("points")).unwrap();
+    let updates = copy.export_updates_since(&core.version().unwrap()).unwrap();
+    core.import_updates(&updates).unwrap();
+    let refusal = |name: &str, content: &str, map: &[&str]| {
+        let path = file(&data, name, content);
+        let mut args = vec!["import", "csv", &path, "--project", "KEEL"];
+        for one in map {
+            args.extend(["--map", one]);
+        }
+        let out = run_keel(&data, &args);
+        assert_eq!(out.code, 1, "{out:?}");
+        out.stderr
+            .strip_prefix("keel: the import has 1 problem(s), so nothing is imported\n")
+            .unwrap_or_else(|| panic!("{out:?}"))
+            .to_owned()
+    };
+
+    assert_eq!(
+        refusal("none.csv", "name\nA\n", &[]),
+        "row 1: no column is the title; name one with --map \"<column>=title\"\n"
+    );
+    assert_eq!(
+        refusal("ignored.csv", "title\nA\n", &["title="]),
+        "row 1, column \"title\": the import needs a title and this column is ignored; read it, \
+         or name another with --map \"<column>=title\"\n"
+    );
+    assert_eq!(
+        refusal("columns.csv", "title,x,X\nA,1,2\n", &["x="]),
+        "row 1, column \"x\": more than one column is named \"x\", so --map cannot tell them \
+         apart\n"
+    );
+
+    // A project that has both fields, which only their IDs tell apart.
+    let QueryResult::Fields(fields) = core
+        .query(&Query::ListFields {
+            project: None,
+            include_deleted: false,
+        })
+        .unwrap()
+    else {
+        panic!("not fields");
+    };
+    let QueryResult::Projects(projects) = core
+        .query(&Query::ListProjects {
+            include_deleted: false,
+        })
+        .unwrap()
+    else {
+        panic!("not projects");
+    };
+    for field in &fields {
+        run(
+            &mut core,
+            Command::EnableFieldForProject {
+                field: field.id,
+                project: projects[0].id,
+            },
+        );
+    }
+    assert_eq!(
+        refusal("fields.csv", "title,x\nA,1\n", &["x=Points"]),
+        "row 1, column \"x\": more than one field of the project is named \"Points\"; name one \
+         with field:<ID> in --map\n"
+    );
+
+    // The JSON of a plan holds the reason as the core gives it, and which fault it is.
+    let path = file(&data, "none.csv", "name\nA\n");
+    let value = ok(
+        &data,
+        &[
+            "--json",
+            "import",
+            "csv",
+            &path,
+            "--project",
+            "KEEL",
+            "--dry-run",
+        ],
+    )
+    .json();
+    assert_eq!(
+        value["problems"],
+        json!([{"row": 1, "column": null, "reason": "no column is the title", "fault": "no_title"}])
+    );
+}
+
+#[test]
 fn a_file_that_cannot_be_taken_is_refused_with_the_reason() {
     let data = TempDir::new();
     let mut core = home(&data);
@@ -370,4 +473,85 @@ fn a_file_that_cannot_be_taken_is_refused_with_the_reason() {
         assert!(help.contains(option), "{help}");
     }
     assert_eq!(state(&mut core), before);
+}
+
+#[test]
+fn priorities_go_through_export_csv_and_import_csv() {
+    let data = TempDir::new();
+    let mut core = home(&data);
+    project(&mut core, "Copy", "COPY");
+    ok(
+        &data,
+        &[
+            "task",
+            "create",
+            "Pressing",
+            "--project",
+            "KEEL",
+            "--priority",
+            "urgent",
+        ],
+    );
+    ok(&data, &["task", "create", "Whenever", "--project", "KEEL"]);
+    let path = data.path("out.csv");
+    let path = path.to_str().unwrap();
+
+    ok(&data, &["export", "csv", "--project", "KEEL", "-o", path]);
+    ok(&data, &["import", "csv", path, "--project", "COPY"]);
+
+    let rows = ok(&data, &["--json", "task", "list", "--project", "COPY"]).json();
+    let priorities: Vec<_> = rows["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["title"].clone(), row["priority"].clone()))
+        .collect();
+    assert_eq!(
+        priorities,
+        [
+            (json!("Pressing"), json!("urgent")),
+            (json!("Whenever"), json!(null)),
+        ]
+    );
+}
+
+#[test]
+fn a_dry_run_lists_the_priority_of_each_row() {
+    let data = TempDir::new();
+    let mut core = home(&data);
+    let path = file(
+        &data,
+        "priorities.csv",
+        "title,status,priority,assignees\nPressing,To do, URGENT ,Bea\nWhenever,,,\n",
+    );
+    let before = state(&mut core);
+    let dry_run = ["import", "csv", &path, "--project", "KEEL", "--dry-run"];
+
+    let text = ok(&data, &dry_run).stdout;
+
+    assert_eq!(
+        text,
+        "Dry run: 2 items would be created; nothing is written.\n\
+         Columns read: title, status, priority, assignees\n\
+         \x20 row 2  task  Pressing  status To do  priority urgent  assignees Bea\n\
+         \x20 row 3  task  Whenever\n"
+    );
+    let value = ok(&data, &[&["--json"][..], &dry_run].concat()).json();
+    assert_eq!(value["rows"][0]["priority"], "urgent");
+    assert_eq!(value["rows"][1].get("priority"), Some(&json!(null)));
+    assert_eq!(state(&mut core), before);
+}
+
+#[test]
+fn the_help_of_map_names_the_priority_target() {
+    let data = TempDir::new();
+
+    let help = ok(&data, &["import", "csv", "--help"]).stdout;
+
+    let words = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words.contains("status, priority, assignees"), "{help}");
+    assert!(
+        words.contains("field:priority for a field called priority"),
+        "{help}"
+    );
 }

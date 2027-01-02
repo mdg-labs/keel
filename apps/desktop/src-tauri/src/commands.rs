@@ -26,7 +26,11 @@ use crate::state::{AppState, Session};
 /// `workspace_changed`, `startup` and `other` are the shell's: the open workspace was closed by a
 /// failure, a call was meant for a workspace that is no longer the open one, the app could not
 /// open a workspace, or a failure none of the others describes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+///
+/// A call that writes and fails says which of three things happened. `recovered`: the command was
+/// made. `outcome_unknown`, or `workspace_closed` with `outcome_unknown` set: it cannot be told.
+/// Any other: nothing was written.
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CommandError {
     /// The command or input breaks a rule; nothing was written.
@@ -37,8 +41,9 @@ pub enum CommandError {
         id: String,
         message: String,
     },
-    /// The workspace was written by a newer Keel, or an older one has it open while it is still
-    /// to be migrated: it can be read and not changed. The message says which.
+    /// The workspace was written by a newer Keel, an older one has it open while it is still to
+    /// be migrated, or its newest snapshot is damaged or of another workspace: it can be read and
+    /// not changed. The message says which.
     ReadOnly {
         doc_version: u32,
         supported: u32,
@@ -48,9 +53,23 @@ pub enum CommandError {
     Conflict { message: String },
     /// Reading or writing the workspace failed.
     Storage { message: String },
+    /// The command was made although writing it reported a failure: the workspace was read again
+    /// and holds its commit. `executed` is what it did, as a successful call reports it, and
+    /// `message` is what failed.
+    Recovered {
+        message: String,
+        executed: Box<Executed>,
+    },
+    /// Writing the command failed and it cannot be told whether it was made.
+    OutcomeUnknown { message: String },
     /// The open workspace was closed by a failure it could not recover from: every call fails
-    /// until `workspace_info` is asked to retry, which opens it again.
-    WorkspaceClosed { message: String },
+    /// until `workspace_info` is asked to retry, which opens it again. `outcome_unknown` is set
+    /// for the command whose failed write closed it when it cannot be told whether that command
+    /// was made.
+    WorkspaceClosed {
+        message: String,
+        outcome_unknown: bool,
+    },
     /// The call was meant for a workspace that is no longer the open one, because the app
     /// switched workspaces before the shell ran the call. Nothing ran.
     WorkspaceChanged { message: String },
@@ -78,6 +97,11 @@ impl From<KeelError> for CommandError {
                 doc_version,
                 supported,
                 ..
+            }
+            | KeelError::DamagedSnapshot {
+                doc_version,
+                supported,
+                ..
             } => Self::ReadOnly {
                 doc_version,
                 supported,
@@ -85,6 +109,14 @@ impl From<KeelError> for CommandError {
             },
             KeelError::Conflict(_) => Self::Conflict { message },
             KeelError::Storage(_) | KeelError::MigrationBackup { .. } => Self::Storage { message },
+            KeelError::Recovered {
+                message: failure,
+                executed,
+            } => Self::Recovered {
+                message: failure,
+                executed,
+            },
+            KeelError::OutcomeUnknown(_) => Self::OutcomeUnknown { message },
             _ => Self::Other { message },
         }
     }
@@ -100,13 +132,19 @@ pub struct WorkspaceInfo {
     /// starts again or a retry opens the workspace again (after a failed start, or when the
     /// open workspace was closed by a failure), and restoring the person makes it live again.
     pub person: Person,
-    /// Whether every change is refused: the workspace was written by a newer Keel, or an older
-    /// one has it open (see `older_writer`).
+    /// Whether every change is refused: the workspace was written by a newer Keel, an older one
+    /// has it open (see `older_writer`), or its newest snapshot is damaged or of another
+    /// workspace (see `damaged_snapshot`).
     pub read_only: bool,
     /// The client of the older Keel that had the workspace open when it was opened and keeps it
     /// read-only; absent for any other workspace.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub older_writer: Option<Client>,
+    /// What to tell the person when the newest snapshot is damaged or of another workspace and
+    /// the workspace was opened from an older one: the files, and that changes may be missing.
+    /// Absent for any other workspace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub damaged_snapshot: Option<String>,
 }
 
 /// Tells the UI that the workspace changed: one event for every change event of the core. Its
@@ -143,8 +181,7 @@ async fn run<T: Send + 'static>(
 /// Runs `work` on the open session when that is the workspace the call is meant for, or whatever
 /// is open when the call names none. The session is taken once, so a switch that happens while
 /// `work` runs leaves it on the workspace it was checked against. A call for another workspace is
-/// `workspace_changed` and runs nothing. A failure of a workspace that a failure closed is
-/// `workspace_closed`, whatever the core said.
+/// `workspace_changed` and runs nothing. A failure is told as `Session::classify` says.
 fn run_for<T>(
     state: &AppState,
     workspace: Option<WorkspaceId>,
@@ -230,10 +267,11 @@ mod tests {
     use std::time::Duration;
 
     use keel_core::{
-        AuthorContext, ChangedEntity, Client, Core, CoreConfig, Direction, EntityId, FieldType,
-        Filter, HistoryEntity, IdSource, IdSourceExt, ItemQuery, NewPerson, NewStatus, NodeId,
-        NodeKind, Page, Patch, PersonId, PersonKind, Place, Predicate, Priority, SearchQuery,
-        SeededIdSource, SortKey, SortSpec, StatusCategory, SystemIdSource, ValidationError,
+        AuthorContext, ChangedEntity, Client, CompactionPolicy, Core, CoreConfig, Direction,
+        EntityId, FieldType, Filter, HistoryEntity, IdSource, IdSourceExt, ItemQuery, NewPerson,
+        NewStatus, NodeId, NodeKind, Page, Patch, PersonId, PersonKind, Place, Predicate, Priority,
+        SearchQuery, SeededIdSource, SortKey, SortSpec, StatusCategory, SystemIdSource,
+        ValidationError,
     };
     use tauri::async_runtime::JoinHandle;
     use tauri::test::{MockRuntime, mock_app};
@@ -242,6 +280,7 @@ mod tests {
     use super::*;
     use crate::bindings;
     use crate::state::testdir::Dir;
+    use crate::workspaces::{workspace_create, workspace_open, workspaces_list};
 
     /// A mock app with a workspace of its own in a temporary folder, wired the way `run` wires
     /// the real one: events mounted, state managed, changes forwarded.
@@ -1080,6 +1119,323 @@ mod tests {
     }
 
     #[test]
+    fn a_workspace_with_a_damaged_snapshot_says_so_and_refuses_commands_as_read_only() {
+        let fixture = Fixture::new();
+        let project = create_project(&fixture, "Alpha", "ALPHA");
+        fixture.state().close();
+        let folder = std::fs::read_dir(fixture.data.path().join("workspaces"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        // A newer snapshot that does not load, above the one the workspace was created with.
+        std::fs::write(folder.join("doc").join("snapshot-2.bin"), b"damaged").unwrap();
+        fixture.state().retry();
+
+        let info = block_on(workspace_info(fixture.state(), false)).unwrap();
+
+        assert!(info.read_only);
+        assert_eq!(info.older_writer, None);
+        let notice = info.damaged_snapshot.expect("a notice");
+        assert!(notice.contains("doc/snapshot-2.bin"), "{notice}");
+        let refused = execute(
+            &fixture,
+            Command::RenameProject {
+                id: project,
+                name: "Changed".to_owned(),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&refused, CommandError::ReadOnly { message, .. } if *message == notice),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_start_past_a_damaged_first_compaction_says_so_and_how_to_restore() {
+        let fixture = Fixture::new();
+        let session = fixture.state().session().unwrap();
+        let folder = session.folder().to_path_buf();
+        let person = session.info().unwrap().person.id;
+        let backup = fixture.data.path().join("before.keelbackup");
+        session.backup(&backup).unwrap();
+        drop(session);
+        fixture.state().close();
+        let created = folder.join("doc").join("snapshot-1.bin");
+        let created_bytes = std::fs::read(&created).unwrap();
+        // The workspace's first compaction, which the core runs after a command once the log is
+        // due: here after the first one.
+        let author = AuthorContext::new(person, Client::App);
+        let mut core = Core::open(
+            &folder,
+            CoreConfig::new(author).with_compaction(CompactionPolicy {
+                max_records: 1,
+                max_bytes: u64::MAX,
+            }),
+        )
+        .unwrap();
+        core.execute(
+            &author,
+            Command::CreateProject {
+                name: "Alpha".to_owned(),
+                key_prefix: "ALPHA".to_owned(),
+                workflow: None,
+            },
+        )
+        .unwrap();
+        drop(core);
+        assert!(!created.exists(), "the compaction removes the older one");
+        // A compaction that dies before it removes the older snapshot leaves it, and then a byte
+        // of the newer one is flipped.
+        std::fs::write(&created, created_bytes).unwrap();
+        let newest = folder.join("doc").join("snapshot-2.bin");
+        let mut damaged = std::fs::read(&newest).unwrap();
+        let middle = damaged.len() / 2;
+        damaged[middle] ^= 0xff;
+        std::fs::write(&newest, &damaged).unwrap();
+
+        fixture.state().retry();
+        let failed = block_on(workspace_info(fixture.state(), false)).unwrap_err();
+
+        let CommandError::Startup { message } = &failed else {
+            panic!("not a start error: {failed:?}");
+        };
+        for told in [
+            "the newest snapshot doc/snapshot-2.bin is damaged",
+            "changes made after that older snapshot may be missing",
+            "Restore from a backup…",
+            "keel workspace restore <backup file> --set-aside-existing",
+        ] {
+            assert!(message.contains(told), "{told}: {message}");
+        }
+        assert_eq!(std::fs::read(&newest).unwrap(), damaged);
+        // The way the message names works while the start has failed.
+        fixture.state().restore(&backup, true).unwrap().unwrap();
+        fixture.state().retry();
+        let info = block_on(workspace_info(fixture.state(), false)).unwrap();
+        assert!(!info.read_only);
+        assert_eq!(info.person.id, person);
+    }
+
+    /// Brings the running app of `fixture`, whose workspace in `folder` was just created, onto the
+    /// older of two snapshots, which holds no workspace row and no person: an interrupted first
+    /// compaction left both, the newer one is damaged while the app runs, a write fails and the
+    /// core reads the folder again. Returns the damaged file, its bytes and the flipped one's
+    /// place.
+    fn read_back_behind_a_damaged_compaction(
+        fixture: &Fixture,
+        folder: &std::path::Path,
+    ) -> (std::path::PathBuf, Vec<u8>, usize) {
+        let person = fixture.state().session().unwrap().info().unwrap().person.id;
+        fixture.state().close();
+        let created = folder.join("doc").join("snapshot-1.bin");
+        let created_bytes = std::fs::read(&created).unwrap();
+        let author = AuthorContext::new(person, Client::App);
+        let mut core = Core::open(
+            folder,
+            CoreConfig::new(author).with_compaction(CompactionPolicy {
+                max_records: 1,
+                max_bytes: u64::MAX,
+            }),
+        )
+        .unwrap();
+        core.execute(
+            &author,
+            Command::CreateProject {
+                name: "Alpha".to_owned(),
+                key_prefix: "ALPHA".to_owned(),
+                workflow: None,
+            },
+        )
+        .unwrap();
+        drop(core);
+        // A compaction that died before it removed the older snapshot: the app starts normally.
+        std::fs::write(&created, created_bytes).unwrap();
+        fixture.state().retry();
+        assert!(
+            !block_on(workspace_info(fixture.state(), false))
+                .unwrap()
+                .read_only
+        );
+
+        let newest = folder.join("doc").join("snapshot-2.bin");
+        let mut damaged = std::fs::read(&newest).unwrap();
+        let middle = damaged.len() / 2;
+        damaged[middle] ^= 0xff;
+        std::fs::write(&newest, &damaged).unwrap();
+        let session = fixture.state().session().unwrap();
+        session.with_core(|core| core.fail_next_command_after(1));
+        session
+            .execute(Command::CreateProject {
+                name: "Lost".to_owned(),
+                key_prefix: "LOST".to_owned(),
+                workflow: None,
+            })
+            .unwrap_err();
+        assert!(session.with_core(|core| core.damaged_snapshot_notice().is_some()));
+        (newest, damaged, middle)
+    }
+
+    #[test]
+    fn a_running_app_that_reads_back_an_empty_older_state_answers_with_the_damaged_snapshot() {
+        let fixture = Fixture::new();
+        let session = fixture.state().session().unwrap();
+        let folder = session.folder().to_path_buf();
+        let person = session.info().unwrap().person.id;
+        let id = session.workspace_id();
+        drop(session);
+        let (newest, mut damaged, middle) =
+            read_back_behind_a_damaged_compaction(&fixture, &folder);
+
+        let reason = "the newest snapshot doc/snapshot-2.bin is damaged";
+        let told = |failed: &CommandError| {
+            assert!(
+                matches!(failed, CommandError::Startup { message } if message.contains(reason)),
+                "{failed:?}"
+            );
+        };
+        told(&block_on(workspace_info(fixture.state(), false)).unwrap_err());
+        told(&fixture.state().session().unwrap().summary().unwrap_err());
+        // Choosing the workspace again reads it anew, which ends as a failed start does.
+        told(&fixture.state().open_workspace(id).unwrap_err());
+        assert!(fixture.state().session().is_err());
+        // "Try again" opens it anew as well: with the snapshot whole again, it shows.
+        told(&block_on(workspace_info(fixture.state(), true)).unwrap_err());
+        assert_eq!(std::fs::read(&newest).unwrap(), damaged);
+        damaged[middle] ^= 0xff;
+        std::fs::write(&newest, &damaged).unwrap();
+        let info = block_on(workspace_info(fixture.state(), true)).unwrap();
+        assert!(!info.read_only);
+        assert_eq!(info.person.id, person);
+    }
+
+    #[test]
+    fn a_retry_alone_opens_a_workspace_the_running_app_cannot_show() {
+        let fixture = Fixture::new();
+        let session = fixture.state().session().unwrap();
+        let folder = session.folder().to_path_buf();
+        drop(session);
+        let (newest, mut damaged, middle) =
+            read_back_behind_a_damaged_compaction(&fixture, &folder);
+
+        // The session is still there and answers, with the reason; nothing but the retry asks
+        // for the folder to be read again.
+        assert!(fixture.state().session().is_ok());
+        damaged[middle] ^= 0xff;
+        std::fs::write(&newest, &damaged).unwrap();
+        let info = block_on(workspace_info(fixture.state(), true)).unwrap();
+        assert!(!info.read_only);
+    }
+
+    #[test]
+    fn a_new_workspace_is_created_and_opened_while_the_running_app_cannot_show_the_open_one() {
+        let fixture = Fixture::new();
+        let session = fixture.state().session().unwrap();
+        let folder = session.folder().to_path_buf();
+        let id = session.workspace_id();
+        drop(session);
+        let (newest, damaged, _) = read_back_behind_a_damaged_compaction(&fixture, &folder);
+        block_on(workspace_info(fixture.state(), false)).unwrap_err();
+        let files = |dir: &std::path::Path| -> BTreeMap<_, _> {
+            std::fs::read_dir(dir.join("doc"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|extension| extension == "bin"))
+                .map(|path| (path.clone(), std::fs::read(path).unwrap()))
+                .collect()
+        };
+        let before = files(&folder);
+        assert_eq!(before[&newest], damaged);
+
+        let created = block_on(workspace_create(fixture.state(), "Second".to_owned())).unwrap();
+        let second = created.id.unwrap();
+        let info = block_on(workspace_open(fixture.state(), second)).unwrap();
+
+        assert_eq!(info.workspace.name, "Second");
+        assert_eq!(info.person.display_name, "Me");
+        assert_eq!(info.person.email, None);
+        assert_eq!(open_id(&fixture), Some(second));
+        assert_eq!(files(&folder), before);
+        let listed = block_on(workspaces_list(fixture.state())).unwrap();
+        let left = listed.iter().find(|one| one.dir == folder).unwrap();
+        assert_eq!(left.id, Some(id));
+        let reason = "the newest snapshot doc/snapshot-2.bin is damaged";
+        assert!(
+            left.damaged_snapshot
+                .as_ref()
+                .is_some_and(|notice| notice.contains(reason)),
+            "{left:?}"
+        );
+    }
+
+    /// The content of every file below `dir`, by its path.
+    fn every_file(dir: &Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(every_file(&path));
+            } else {
+                let content = std::fs::read(&path).unwrap();
+                files.insert(path, content);
+            }
+        }
+        files
+    }
+
+    /// `files` without the SQLite index, which is derived from the document.
+    fn without_index(
+        mut files: BTreeMap<std::path::PathBuf, Vec<u8>>,
+    ) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+        files.retain(|path, _| {
+            !path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("index-"))
+        });
+        files
+    }
+
+    #[test]
+    fn a_new_workspace_is_created_and_opened_while_a_failed_write_has_closed_the_open_one() {
+        let fixture = Fixture::new();
+        let project = create_project(&fixture, "Alpha", "ALPHA");
+        let session = fixture.state().session().unwrap();
+        let folder = session.folder().to_path_buf();
+        // A write fails, and opening the workspace again to recover from it fails too.
+        std::fs::write(folder.join("workspace.json"), b"not a workspace").unwrap();
+        session.with_core(|core| core.fail_next_command_after(1));
+        drop(session);
+        let failed = execute(
+            &fixture,
+            Command::RenameProject {
+                id: project,
+                name: "Lost".to_owned(),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(failed, CommandError::WorkspaceClosed { .. }),
+            "{failed:?}"
+        );
+        let before = every_file(&folder);
+
+        let created = block_on(workspace_create(fixture.state(), "Second".to_owned())).unwrap();
+        assert_eq!(every_file(&folder), before);
+        let second = created.id.unwrap();
+        let info = block_on(workspace_open(fixture.state(), second)).unwrap();
+
+        assert_eq!(info.workspace.name, "Second");
+        assert_eq!(info.person.display_name, "Me");
+        assert_eq!(info.person.email, None);
+        assert_eq!(open_id(&fixture), Some(second));
+        // Letting go of the closed session closes its index, which folds the index's own log
+        // into the index file.
+        assert_eq!(without_index(every_file(&folder)), without_index(before));
+    }
+
+    #[test]
     fn a_failed_start_answers_every_command_with_its_error_until_it_is_retried() {
         let fixture = Fixture::unstarted();
         // `workspaces` is a file, so the first start cannot list or create workspaces.
@@ -1318,6 +1674,100 @@ mod tests {
 
         // One command, one event.
         assert!(receiver.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+
+    /// The next command of the open workspace fails to be appended to the log, before or after
+    /// its record is written.
+    fn fail_next_append(fixture: &Fixture, after_write: bool) {
+        fixture
+            .state()
+            .session()
+            .unwrap()
+            .with_core(|core| core.fail_next_command_append(after_write));
+    }
+
+    /// A failed `core_execute` as the UI receives it.
+    fn refused(fixture: &Fixture, command: Command) -> serde_json::Value {
+        serde_json::to_value(execute(fixture, command).unwrap_err()).unwrap()
+    }
+
+    #[test]
+    fn a_command_made_although_its_write_failed_is_answered_as_made_with_what_it_did() {
+        let fixture = Fixture::new();
+        let project = create_project(&fixture, "Alpha", "ALPHA");
+        let rename = |name: &str| Command::RenameProject {
+            id: project,
+            name: name.to_owned(),
+        };
+        let title = || projects(&fixture)[0].title.clone();
+
+        // Before the record reaches the log, nothing is written.
+        fail_next_append(&fixture, false);
+        assert_eq!(refused(&fixture, rename("Lost"))["kind"], "storage");
+        assert_eq!(title(), "Alpha");
+
+        let (sender, changes) = mpsc::channel();
+        fixture.app.listen_any("core-changed", move |_| {
+            sender.send(()).ok();
+        });
+        fail_next_append(&fixture, true);
+        let made = refused(&fixture, rename("Beta"));
+
+        assert_eq!(title(), "Beta");
+        assert_eq!(made["kind"], "recovered", "{made}");
+        let message = made["message"].as_str().unwrap();
+        assert!(message.contains("an injected failure"), "{message}");
+        assert_eq!(
+            made["executed"]["changed"],
+            serde_json::json!([{ "type": "project", "id": project }])
+        );
+        // The views are told to read the workspace again.
+        changes.recv_timeout(Duration::from_secs(10)).unwrap();
+        // The inverse takes back this command, as the app's undo sends it.
+        let inverse = serde_json::from_value(made["executed"]["inverse"].clone()).unwrap();
+        execute(&fixture, inverse).unwrap();
+        assert_eq!(title(), "Alpha");
+
+        // Another call closes the workspace before the failure is told: the command was made all
+        // the same.
+        let session = fixture.state().session().unwrap();
+        session.with_core(|core| core.fail_next_command_append(true));
+        let recovered = session.execute(rename("Gamma")).unwrap_err();
+        std::fs::write(session.folder().join("workspace.json"), b"not a workspace").unwrap();
+        session.with_core(|core| core.fail_next_command_after(1));
+        session.execute(rename("Lost")).unwrap_err();
+        let told = session.classify(recovered);
+        assert!(matches!(told, CommandError::Recovered { .. }), "{told:?}");
+    }
+
+    #[test]
+    fn a_command_whose_outcome_cannot_be_told_is_not_answered_as_one_that_wrote_nothing() {
+        let fixture = Fixture::new();
+        let project = create_project(&fixture, "Alpha", "ALPHA");
+        let rename = Command::RenameProject {
+            id: project,
+            name: "Beta".to_owned(),
+        };
+        let session = fixture.state().session().unwrap();
+
+        // While the workspace stays open.
+        let unknown = session.classify(KeelError::OutcomeUnknown("the disk is gone".to_owned()));
+        let unknown = serde_json::to_value(unknown).unwrap();
+        assert_eq!(unknown["kind"], "outcome_unknown", "{unknown}");
+        let message = unknown["message"].as_str().unwrap();
+        assert!(message.contains("not known whether"), "{message}");
+
+        // The write fails after its record, and the workspace cannot be read again.
+        std::fs::write(session.folder().join("workspace.json"), b"not a workspace").unwrap();
+        drop(session);
+        fail_next_append(&fixture, true);
+        let closing = refused(&fixture, rename.clone());
+        assert_eq!(closing["kind"], "workspace_closed", "{closing}");
+        assert_eq!(closing["outcome_unknown"], true);
+        // A call the closed workspace refuses wrote nothing.
+        let after = refused(&fixture, rename);
+        assert_eq!(after["kind"], "workspace_closed", "{after}");
+        assert_eq!(after["outcome_unknown"], false);
     }
 
     #[test]

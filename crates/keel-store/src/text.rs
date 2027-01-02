@@ -13,8 +13,8 @@ use crate::error::StoreError;
 
 impl WorkspaceDoc {
     fn description(&self, node: NodeId) -> Result<Option<LoroText>> {
-        let tree_id = self.by_id.get(&node).ok_or(StoreError::UnknownNode(node))?;
-        let meta = self.tree.get_meta(*tree_id).map_err(StoreError::crdt)?;
+        let tree_id = self.tree_id(node)?;
+        let meta = self.tree.get_meta(tree_id).map_err(StoreError::crdt)?;
         match meta.get("description") {
             Some(ValueOrContainer::Container(Container::Text(text))) => Ok(Some(text)),
             Some(_) => Err(StoreError::malformed(
@@ -30,8 +30,8 @@ impl WorkspaceDoc {
     ///
     /// # Errors
     ///
-    /// [`StoreError::UnknownNode`] when the node does not exist, [`StoreError::Malformed`] when
-    /// the stored description is not text.
+    /// [`StoreError::UnknownNode`] when the node does not exist or is not read, which is so for
+    /// one whose description is not text.
     pub fn description_text(&self, node: NodeId) -> Result<String> {
         Ok(self
             .description(node)?
@@ -59,9 +59,9 @@ impl WorkspaceDoc {
         let text = if let Some(text) = existing {
             text
         } else {
-            let tree_id = self.by_id.get(&node).ok_or(StoreError::UnknownNode(node))?;
+            let tree_id = self.tree_id(node)?;
             self.tree
-                .get_meta(*tree_id)
+                .get_meta(tree_id)
                 .and_then(|meta| meta.ensure_mergeable_text("description"))
                 .map_err(StoreError::crdt)?
         };
@@ -89,9 +89,9 @@ impl WorkspaceDoc {
         let container = if let Some(container) = existing {
             container
         } else {
-            let tree_id = self.by_id.get(&node).ok_or(StoreError::UnknownNode(node))?;
+            let tree_id = self.tree_id(node)?;
             self.tree
-                .get_meta(*tree_id)
+                .get_meta(tree_id)
                 .and_then(|meta| meta.ensure_mergeable_text("description"))
                 .map_err(StoreError::crdt)?
         };

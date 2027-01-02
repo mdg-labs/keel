@@ -482,6 +482,18 @@ describe("a drop the core refuses", () => {
     await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("says nothing about the row when it cannot be told whether it was moved", async () => {
+    const shell = seed(["1", "2", "3"]);
+    await renderList();
+    await shown("1", "2", "3");
+    shell.state.writeFails.set("core_execute:reorder_item", "unknown");
+    await dragTo("1", "3");
+
+    // What the core holds is shown, with no word that the row could not be moved.
+    await shown("2", "3", "1");
+    expect(page.getByRole("alert").elements()).toHaveLength(0);
+  });
+
   it("clears the message when the next drop is sent", async () => {
     const shell = seed(["1", "2", "3"]);
     await renderList();

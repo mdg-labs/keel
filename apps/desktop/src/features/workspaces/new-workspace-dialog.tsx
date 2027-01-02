@@ -12,7 +12,7 @@ export function NewWorkspaceDialog({
   const create = useCreateWorkspace();
   return (
     <NameDialog
-      description="The new workspace starts empty, with you as its first person, and opens right away."
+      description="The new workspace starts empty and opens right away."
       onOpenChange={onOpenChange}
       onSubmit={async (name) => {
         await create.mutateAsync(name);

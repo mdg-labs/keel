@@ -251,17 +251,52 @@ mod export_csv {
         let later = "2025-10-10T08:53:20.000Z";
         let expected = [
             format!(
-                "{BOM}key,title,type,parent,status,assignees,start,due,Note,Points,Ready on,Size,\
-                 Areas,Owner,Billed,Link,description,created_at,updated_at"
+                "{BOM}key,title,type,parent,status,priority,assignees,start,due,Note,Points,\
+                 Ready on,Size,Areas,Owner,Billed,Link,description,created_at,updated_at"
             ),
-            format!("KEEL-1,Launch,epic,,To do,,,,,,,,,,,,Soon,{first},{later}"),
+            format!("KEEL-1,Launch,epic,,To do,,,,,,,,,,,,,Soon,{first},{later}"),
             format!(
-                "KEEL-2,Write docs,task,KEEL-1,In progress,Bea; Ada,2026-12-01,2026-12-24,\
+                "KEEL-2,Write docs,task,KEEL-1,In progress,high,Bea; Ada,2026-12-01,2026-12-24,\
                  by hand,2.5,2026-11-30,L,ui; core,Bea,false,https://example.com/a,All of it,\
                  {first},{first}"
             ),
         ];
         assert_eq!(csv, expected.join("\r\n") + "\r\n");
+    }
+
+    #[test]
+    fn the_priority_column_holds_each_priority_and_is_empty_without_one() {
+        let tmp = TempDir::new();
+        let mut core = create(&tmp.path("ws"));
+        let keel = new_project(&mut core, "Keel", "KEEL");
+        for priority in [
+            None,
+            Some(Priority::Low),
+            Some(Priority::Medium),
+            Some(Priority::High),
+            Some(Priority::Urgent),
+        ] {
+            let task = new_item(&mut core, NodeKind::Task, keel, "Task");
+            if let Some(priority) = priority {
+                run(
+                    &mut core,
+                    Command::UpdateItem {
+                        id: task,
+                        title: None,
+                        start_date: Patch::Keep,
+                        due_date: Patch::Keep,
+                        priority: Patch::Set(priority),
+                    },
+                );
+            }
+        }
+
+        let csv = core.export_csv(keel).unwrap();
+
+        assert_eq!(
+            column(&csv, "priority"),
+            ["", "low", "medium", "high", "urgent"]
+        );
     }
 
     #[test]
@@ -413,7 +448,7 @@ mod export_csv {
         let csv = core.export_csv(keel).unwrap();
 
         let header = &records(&csv)[0];
-        assert_eq!(header[8..11], ["'=Total", "Delta", "Pick"]);
+        assert_eq!(header[9..12], ["'=Total", "Delta", "Pick"]);
         let rows = rows(&csv);
         for (at, (title, cell)) in cases.iter().enumerate() {
             assert_eq!(rows[at]["title"], *cell, "{title:?}");
@@ -450,8 +485,8 @@ mod export_csv {
         assert_eq!(
             csv,
             format!(
-                "{BOM}key,title,type,parent,status,assignees,start,due,description,created_at,\
-                 updated_at\r\nKEEL-1,\"Gärten, \"\"quoted\"\" and 漢字 🌱\",task,,To do,,,,\
+                "{BOM}key,title,type,parent,status,priority,assignees,start,due,description,\
+                 created_at,updated_at\r\nKEEL-1,\"Gärten, \"\"quoted\"\" and 漢字 🌱\",task,,To do,,,,,\
                  \"Line one\nLine \"\"two\"\", still\r\nthree; Öl\rfour\",{time},{time}\r\n"
             )
         );
@@ -473,8 +508,8 @@ mod export_csv {
         assert_eq!(
             csv,
             format!(
-                "{BOM}key,title,type,parent,status,assignees,start,due,Points,description,\
-                 created_at,updated_at\r\n"
+                "{BOM}key,title,type,parent,status,priority,assignees,start,due,Points,\
+                 description,created_at,updated_at\r\n"
             )
         );
     }
@@ -516,8 +551,8 @@ mod export_csv {
 
         let csv = core.export_csv(keel).unwrap();
 
-        assert_eq!(records(&csv)[0][8..10], ["Points", "Memo"]);
-        assert_eq!(records(&csv)[0].len(), 13);
+        assert_eq!(records(&csv)[0][9..11], ["Points", "Memo"]);
+        assert_eq!(records(&csv)[0].len(), 14);
         assert_eq!(column(&csv, "Points"), [""]);
         assert_eq!(column(&csv, "Memo"), ["kept"]);
     }
