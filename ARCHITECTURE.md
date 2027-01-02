@@ -802,15 +802,20 @@ How to install the two programs, register the server in Claude Code and use them
   `list_views`, `get_history` and `get_activity`, and the tools that write: `create_project`,
   `rename_project`, `delete_project`, `restore_project`, `create_task`, `update_task`,
   `set_description`, `set_status`, `set_assignees`, `set_field_value`, `move_task`,
-  `add_dependency`, `remove_dependency`, `delete_task` and `restore_task`. Each tool maps to one
+  `add_dependency`, `remove_dependency`, `delete_task` and `restore_task`, and
+  `back_up_workspace`. Each read and write tool maps to one
   core query or command, with the same validation: the read tools are annotated read-only, the
   write tools are not, and the write tools that can remove something are marked destructive: the
   deletes and `remove_dependency` (the core's soft deletes, whose answer names the restore call,
   `remove_dependency`'s only when adding the dependency again would be accepted) and
   `set_description`, `set_assignees`, `set_field_value` and `update_task`, which can empty a
-  value. Comments (Q10) and the tools for workflows, field definitions, views and people
-  (`keel exec` covers them) are not offered, and no tool takes a raw command, raw document data
-  or SQL.
+  value. `back_up_workspace` runs `Core::backup`, which is how a document that only the server
+  holds is saved: it takes no argument, the server names a new file
+  `backups/<workspace id>/mcp-<milliseconds>.keelbackup` in the data folder and replaces none, it
+  writes nothing in the workspace, and it runs even when the look for other processes' changes
+  fails ([ADR-0012](docs/adr/0012-agent-access-process-model.md)). Comments (Q10) and the tools
+  for workflows, field definitions, views and people (`keel exec` covers them) are not offered,
+  and no tool takes a raw command, raw document data or SQL.
   - *Process:* `--workspace` (`KEEL_WORKSPACE`) and `--agent` (`KEEL_AGENT`, default `Claude`; the
     identity is "<name> via MCP", client `mcp`) mean what they mean for `keel`. A workspace that
     cannot be chosen or opened ends the server with a message on standard error that says which
@@ -864,7 +869,8 @@ How to install the two programs, register the server in Claude Code and use them
     the number of a call that was cancelled before a handler began), so two
     writes sent one after the other without waiting are applied in that order and a read sent after
     a write sees it; a slow call does not stop the server from reading the next message. A look
-    that fails is a tool error and the call runs nothing, a write included (a core that could not
+    that fails is a tool error and the call runs nothing, a write included, unless the call is
+    `back_up_workspace`, which runs all the same and notes the failure (a core that could not
     open the workspace again is closed for good, and the error says that `keel-mcp` has to be
     started again); damage in another process's log, a repair
     made after taking changes in and a workspace that became read-only are told in notes after

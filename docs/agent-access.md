@@ -174,7 +174,8 @@ task called Water the beds in project GRD".
 
 ## What each program offers
 
-Every tool of the server maps to one core query or command, with the same validation as the app.
+Every tool of the server maps to one core query or command, with the same validation as the app,
+but for `back_up_workspace`, which is the core's [backup](#saving-from-a-running-keel-mcp).
 A name argument takes a key, a name or an ID: a project by key prefix (`GRD`), name or ID, a task by
 key (`GRD-7`) or ID.
 
@@ -200,6 +201,7 @@ key (`GRD-7`) or ID.
 | `add_dependency`, `remove_dependency` (`task`, `depends_on`) | `task depend <task> --on <task>`, `task undepend <task> --on <task>` |
 | `delete_task`, `restore_task` | `task delete`, `task restore` |
 | none | `task attach <task> <file>`, `task attachments <task>`, `task attachment <task> <name> -o <file>`, `task detach <task> <name>` |
+| `back_up_workspace` (no argument; the server names the file) | `workspace backup <file>` |
 
 `keel <command> --help` has every option. Reads print text for people; add `--json` for one JSON
 value on standard output. The [exports](#export) print their own format either way: `export json`
@@ -259,7 +261,9 @@ Behaviour of the server worth knowing:
   be upgraded, or whose newest snapshot is damaged or of another workspace, so that it was opened
   from an older one and
   changes made after that one may be missing (each of these three refuses every change; restoring a
-  backup is the way back from the last).
+  backup is the way back from the last). A note that says the workspace is **kept in memory only**
+  means that the folder no longer gives back what the server holds: have it
+  [saved](#saving-from-a-running-keel-mcp) before the session ends.
 
 Example: a call of `create_task` and the answer's first fields.
 
@@ -478,7 +482,8 @@ already holds, and it does not put a file there.
 `keel workspace backup <file>` writes the whole workspace, with its history and its attachments,
 to one file, by convention named `*.keelbackup`. It is a zip archive (rename a copy to `.zip` to
 look inside it); [ADR-0014](adr/0014-persistence-on-disk.md) describes what it holds. The server
-has no tool for it.
+has a tool for it, which takes no destination
+([below](#saving-from-a-running-keel-mcp)).
 
 ```bash
 keel workspace backup garden.keelbackup
@@ -500,6 +505,33 @@ workspace to a newer version, it saves the document as it was, without attachmen
 `backups/<workspace id>/pre-schema-v<version>-<time>.keelbackup` in the data folder, and Keel
 never removes it. If that file cannot be written, nothing is migrated and the open fails with the
 reason.
+
+### Saving from a running `keel-mcp`
+
+The tool `back_up_workspace` backs up the workspace as the server holds it, to
+`backups/<workspace id>/mcp-<time>.keelbackup` in the data folder (`<time>` in milliseconds since
+1970). It takes no argument and replaces no file. The answer has the `path`, the `size`, the number
+of `files`, and what `keel workspace backup --json` warns about (`mismatched_attachments`,
+`left_out`). Keel never removes these files.
+
+It matters when the workspace folder stops giving back what the server has read, for example
+because its snapshot was removed or damaged from outside. The server then holds the document in
+memory only, read-only, and every answer carries a note that says so. The call that finds the loss
+fails, unless it is `back_up_workspace` itself. `keel workspace backup` opens the folder anew and
+cannot save that document, so a server that ends without this call loses what only it held. Ask
+Claude to back the workspace up, then close the Claude Code sessions that use `keel-mcp` and the
+app, and [restore](#restore) the file:
+
+```bash
+keel workspace restore "<path of the answer>" --set-aside-existing
+```
+
+A server that was registered with a `KEEL_DATA_DIR` of its own needs the same one here.
+
+The attachments and `workspace.json` are read from the folder. With `workspace.json` gone the tool
+fails and the server goes on holding the document: put the file back and call it again. A workspace
+that was opened from an older snapshot because the newest one is damaged is not backed up, by this
+tool or by `keel`: restore an earlier backup.
 
 ## Restore
 

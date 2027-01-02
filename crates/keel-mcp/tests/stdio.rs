@@ -67,7 +67,7 @@ fn the_server_initializes_and_lists_exactly_its_tools() {
     assert!(initialized["capabilities"].get("prompts").is_none());
     let instructions = initialized["instructions"].as_str().unwrap();
     assert!(instructions.contains("Claude via MCP"), "{instructions}");
-    for tool in ["add_dependency", "remove_dependency"] {
+    for tool in ["add_dependency", "remove_dependency", BACKUP_TOOL] {
         assert!(
             instructions.contains(tool),
             "{tool} is named: {instructions}"
@@ -93,6 +93,7 @@ fn the_server_initializes_and_lists_exactly_its_tools() {
         READ_TOOLS
             .iter()
             .chain(WRITE_TOOLS)
+            .chain([&BACKUP_TOOL])
             .copied()
             .collect::<Vec<_>>()
     );

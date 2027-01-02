@@ -7,8 +7,9 @@
 //! workspace as the agent, and runs the server on it. `server` is the server, the order it runs
 //! calls in and what it does about the other processes of the workspace, `read` the tools that
 //! read and `write` the tools that change projects and tasks, each as one core command under the
-//! agent's own identity.
+//! agent's own identity. `backup` is the tool that saves the workspace as the server holds it.
 
+mod backup;
 mod read;
 mod server;
 #[cfg(test)]
@@ -19,6 +20,7 @@ mod write;
 
 use std::ffi::OsString;
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -58,7 +60,10 @@ that cannot be written, nothing is migrated and the open fails), rewrites a sche
 merge left low and repairs the states a merge left (commits of the system author; only the repairs are reported, in a note), and
 takes in the same repairs after other processes' changes. It keeps the workspace open until its
 standard input is closed and takes in the changes other processes (the app, `keel`) make before
-every call. A workspace of a newer Keel can be read and not changed, and so can one of an older
+every call. back_up_workspace saves the workspace as the server holds it to a new file in
+`backups` in the data folder; it is how a document is saved that the workspace folder no longer
+gives back, which is lost when the server ends otherwise.
+A workspace of a newer Keel can be read and not changed, and so can one of an older
 version while an older Keel has it open for writing: it is not migrated then. If another process
 holds on to a workspace that is still to be migrated without being recognised like that (an older
 Keel that is still opening it, for example), the open fails instead and changes nothing: close that
@@ -173,7 +178,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let (core, identity) = match open(&settings) {
+    let (core, identity, backups) = match open(&settings) {
         Ok(opened) => opened,
         Err(error) => {
             tell(&error.to_string());
@@ -183,7 +188,7 @@ fn main() -> ExitCode {
     for note in notes(&core) {
         tell(&format!("note: {note}"));
     }
-    match serve(core, &identity) {
+    match serve(core, &identity, backups) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             tell(&message);
@@ -192,15 +197,19 @@ fn main() -> ExitCode {
     }
 }
 
-/// The workspace `settings` names, opened as the agent, and the name the agent writes as. Opening
-/// writes no person (the first command that changes something does) and can back up and migrate,
-/// and repair, and the core compacts under its default policy, as the `server` module docs say.
-fn open(settings: &Settings) -> Result<(Core, String), KeelError> {
+/// The workspace `settings` names, opened as the agent, the name the agent writes as and the
+/// folder its backups go to. Opening writes no person (the first command that changes something
+/// does) and can back up and migrate, and repair, and the core compacts under its default policy,
+/// as the `server` module docs say.
+fn open(settings: &Settings) -> Result<(Core, String, PathBuf), KeelError> {
     let data_dir = default_data_dir()?;
     let summary: WorkspaceSummary = choose_workspace(&data_dir, settings.workspace.as_deref())?;
     let identity = AgentIdentity::new(&settings.agent, Client::Mcp)?;
     let core = Core::open_as_agent(&summary, &identity)?;
-    Ok((core, identity.display_name()))
+    // Where the core writes its own backups of this workspace, before a migration.
+    let mut backups = data_dir.join("backups");
+    backups.extend(summary.id.map(|id| id.to_string()));
+    Ok((core, identity.display_name(), backups))
 }
 
 /// What the open of the workspace has to tell.
@@ -235,13 +244,13 @@ fn notes(core: &Core) -> Vec<String> {
 
 /// Runs the server on standard input and output until the client closes its end. The workspace
 /// is released when this returns.
-fn serve(core: Core, identity: &str) -> Result<(), String> {
+fn serve(core: Core, identity: &str, backups: PathBuf) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .map_err(|error| format!("cannot start the runtime: {error}"))?;
-    let server = Server::new(core, identity);
+    let server = Server::new(core, identity, backups);
     let ended = runtime.block_on(async move {
         let transport = server.ordered(rmcp::transport::stdio());
         let service = match server.serve(transport).await {

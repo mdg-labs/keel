@@ -1,4 +1,5 @@
-//! The MCP server: lists the read and write tools and runs a call on the workspace.
+//! The MCP server: lists the read and write tools and `back_up_workspace`, and runs a call on the
+//! workspace.
 //!
 //! # One session, one call at a time, in the order the calls arrived
 //!
@@ -64,12 +65,18 @@
 //!
 //! * **The look fails** (the logs cannot be listed, a write after taking changes in fails, the
 //!   core is closed): the call answers with a tool error that says the look failed, with the
-//!   core's `kind` and its message, and runs nothing, a write included. A failure to look is not
-//!   "nothing new": an answer from the document as it was would pass for current, and a write on
-//!   it could put a task into a status another process deleted. Two cases follow. When the core
-//!   opened the workspace again after the failure, the next call looks again. When it could
-//!   not, the core is closed for good: every later call fails the same way until `keel-mcp` is
-//!   started again, and the tool error says so.
+//!   core's `kind` and its message, and runs nothing, a write included (but for a backup, below).
+//!   A failure to look is not "nothing new": an answer from the document as it was would pass
+//!   for current, and a write on it could put a task into a status another process deleted. Two
+//!   cases follow. When the core opened the workspace again after the failure, the next call
+//!   looks again. When it could not, the core is closed for good: every later call fails the same
+//!   way until `keel-mcp` is started again, and the tool error says so.
+//! * **The folder no longer gives back the document** the core holds (a snapshot removed or
+//!   damaged from outside, ADR-0014, point 7): the core keeps the document in memory, read-only,
+//!   and every answer carries its notice and says that `back_up_workspace` saves it. The call that
+//!   finds the loss fails as above, unless it is `back_up_workspace`, which runs whatever the
+//!   look came to (it reads the folder itself) and notes the failure: the core keeps the document
+//!   in the very look that fails, and it must not take a second call to save it.
 //! * **A log of another process is damaged** (the core reports it once, by the call that finds
 //!   it, and reads that log no further; damage that was there when the server opened the
 //!   workspace, or when the core opened it again after a failure, is reported once by the first
@@ -98,6 +105,9 @@
 //! (`note: ...`); the structured content stays the answer of the tool.
 //!
 //! # What the server writes
+//!
+//! `back_up_workspace` (`backup`) writes a new file in `backups/<workspace id>/` of the data
+//! folder and nothing in the workspace.
 //!
 //! What a client changes, it changes through a write tool, which runs one core command as the
 //! agent (`write`), so every change is a commit of the agent's person: "Claude via MCP", kind
@@ -153,6 +163,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use keel_core::{Core, KeelError, LocalChanges, LogDamage};
@@ -170,14 +181,22 @@ use rmcp::transport::{IntoTransport, Transport};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
+use crate::backup;
 use crate::read::{self, Refusal, error_json};
 use crate::write;
 
-/// Every tool of the server: the reads, then the writes.
+/// What a note on a damaged snapshot says to do in this server, after the core's notice.
+const SAVE_HINT: &str = "With keel-mcp, a workspace that is kept in memory only is saved with the \
+     back_up_workspace tool, which has to be called before keel-mcp ends; restore the file, with \
+     keel-mcp and the app closed, with `keel workspace restore <path> --set-aside-existing` (and the \
+     KEEL_DATA_DIR keel-mcp has, if it has one)";
+
+/// Every tool of the server: the reads, then the writes, then the backup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     Read(read::Op),
     Write(write::Op),
+    Backup,
 }
 
 impl From<read::Op> for Tool {
@@ -199,6 +218,7 @@ impl Tool {
             .into_iter()
             .map(Self::Read)
             .chain(write::Op::ALL.into_iter().map(Self::Write))
+            .chain([Self::Backup])
     }
 
     #[must_use]
@@ -211,6 +231,7 @@ impl Tool {
         match self {
             Self::Read(op) => op.name(),
             Self::Write(op) => op.name(),
+            Self::Backup => backup::NAME,
         }
     }
 
@@ -219,6 +240,7 @@ impl Tool {
         match self {
             Self::Read(op) => op.definition(),
             Self::Write(op) => op.definition(),
+            Self::Backup => backup::definition(),
         }
     }
 }
@@ -226,6 +248,8 @@ impl Tool {
 /// The workspace this server holds open, and what it has to keep telling about it.
 pub struct Session {
     core: Core,
+    /// Where `back_up_workspace` writes: `backups/<workspace id>` of the data folder.
+    backups: PathBuf,
     /// The logs of other processes that are read no further: one entry per log, with the place
     /// where reading stopped. Reported by every answer from the call that found it on (the core
     /// hands over the damage its open found with the first successful look). A log
@@ -235,9 +259,10 @@ pub struct Session {
 
 impl Session {
     #[must_use]
-    pub const fn new(core: Core) -> Self {
+    pub const fn new(core: Core, backups: PathBuf) -> Self {
         Self {
             core,
+            backups,
             damaged: Vec::new(),
         }
     }
@@ -257,28 +282,20 @@ impl Session {
     ) -> CallToolResult {
         let tool = tool.into();
         let mut notes = Vec::new();
-        let outcome = match looked {
-            Err(error) => {
-                let mut refusal = error_json(&error);
-                if let Some(message) = refusal.get("message").and_then(Value::as_str) {
-                    let restart = if self.core.peer_id().is_err() {
-                        "; the workspace is closed for good, so every call fails until keel-mcp \
-                         is restarted"
-                    } else {
-                        ""
-                    };
-                    refusal["message"] = json!(format!(
-                        "could not look for the changes other processes made, so the call was \
-                         not run: {message}{restart}"
-                    ));
+        let outcome = match (looked, tool) {
+            (Err(error), Tool::Read(_) | Tool::Write(_)) => Err(self.not_looked(&error)),
+            (looked, tool) => {
+                match looked {
+                    Ok(changes) => self.note_changes(&changes, &mut notes),
+                    Err(error) => notes.push(format!(
+                        "could not look for the changes other processes made before the backup, \
+                         which reads the workspace folder itself: {error}"
+                    )),
                 }
-                Err(refusal)
-            }
-            Ok(changes) => {
-                self.note_changes(&changes, &mut notes);
                 let ran = match tool {
                     Tool::Read(op) => read::run(&self.core, op, arguments),
                     Tool::Write(op) => write::run(&mut self.core, op, arguments),
+                    Tool::Backup => backup::run(&mut self.core, &self.backups, arguments),
                 };
                 ran.map_err(|refusal: Refusal| refusal.json())
             }
@@ -295,6 +312,26 @@ impl Session {
         );
         result
     }
+
+    /// The refusal of a call that was not run because the look for other processes' changes
+    /// failed.
+    fn not_looked(&self, error: &KeelError) -> Value {
+        let mut refusal = error_json(error);
+        if let Some(message) = refusal.get("message").and_then(Value::as_str) {
+            let restart = if self.core.peer_id().is_err() {
+                "; the workspace is closed for good, so every call fails until keel-mcp is \
+                 restarted"
+            } else {
+                ""
+            };
+            refusal["message"] = json!(format!(
+                "could not look for the changes other processes made, so the call was not run: \
+                 {message}{restart}"
+            ));
+        }
+        refusal
+    }
+
     /// What the notes of this call say about the changes it took in; damage that stops the
     /// reading of a log is also kept.
     fn note_changes(&mut self, changes: &LocalChanges, notes: &mut Vec<String>) {
@@ -340,11 +377,9 @@ impl Session {
                 damage.peer, damage.segment, damage.offset, damage.detail
             ));
         }
-        if let Some(notice) = self
-            .core
-            .damaged_snapshot_notice()
-            .or_else(|| self.core.older_writer_notice())
-        {
+        if let Some(notice) = self.core.damaged_snapshot_notice() {
+            notes.push(format!("{notice}. {SAVE_HINT}"));
+        } else if let Some(notice) = self.core.older_writer_notice() {
             notes.push(notice);
         } else if self.core.is_read_only() {
             notes.push(
@@ -580,11 +615,12 @@ pub struct Server {
 
 impl Server {
     /// A server over `core`. `identity` is the display name the core writes as ("Claude via
-    /// MCP"), which the instructions tell the client.
+    /// MCP"), which the instructions tell the client; `backups` is the folder
+    /// `back_up_workspace` writes to.
     #[must_use]
-    pub fn new(core: Core, identity: &str) -> Self {
+    pub fn new(core: Core, identity: &str, backups: PathBuf) -> Self {
         Self {
-            session: Arc::new(Mutex::new(Session::new(core))),
+            session: Arc::new(Mutex::new(Session::new(core, backups))),
             order: Arc::new(Order::new()),
             instructions: format!(
                 "Keel is a local-first project manager. These tools read and change one \
@@ -604,7 +640,10 @@ impl Server {
                  which carries no \"changed\" (the change may have been made: read the project or \
                  task before repeating the call). A result can carry notes after its \
                  JSON (lines starting with \"note:\"); they say what could make an answer \
-                 incomplete. An argument that is null counts as left out, except the value of \
+                 incomplete. When a note says the workspace is kept in memory only, call \
+                 back_up_workspace before the session ends: what keel-mcp holds is lost with it \
+                 otherwise. \
+                 An argument that is null counts as left out, except the value of \
                  set_field_value, where null clears the field."
             ),
         }
@@ -735,6 +774,14 @@ mod tests {
         .unwrap()
     }
 
+    fn session(data: &TempDir) -> Session {
+        Session::new(open(data), data.path("backups"))
+    }
+
+    fn server(core: Core, data: &TempDir) -> Server {
+        Server::new(core, "Claude via MCP", data.path("backups"))
+    }
+
     fn texts(result: &CallToolResult) -> Vec<String> {
         result
             .content
@@ -825,7 +872,8 @@ mod tests {
         let opened = crate::notes(&core);
         assert_eq!(opened.len(), 1, "{opened:?}");
         assert!(opened[0].contains("older Keel (keel-mcp)"), "{opened:?}");
-        let answered = Session::new(core).call(Op::ListProjects, None);
+        let answered =
+            Session::new(core, data.path("data").join("backups")).call(Op::ListProjects, None);
         let notes = texts(&answered);
         assert!(
             notes[1].starts_with("note: an older Keel (keel-mcp)"),
@@ -836,7 +884,7 @@ mod tests {
     #[test]
     fn a_failed_look_is_an_error_and_reads_nothing() {
         let data = TempDir::new();
-        let mut session = Session::new(open(&data));
+        let mut session = session(&data);
         let result = session.respond(
             Err(KeelError::Storage("the logs cannot be listed".to_owned())),
             Op::ListProjects,
@@ -857,7 +905,7 @@ mod tests {
     #[test]
     fn a_closed_core_says_that_the_server_has_to_be_restarted() {
         let data = TempDir::new();
-        let mut session = Session::new(open(&data));
+        let mut session = session(&data);
         // The folder stops being a workspace, and a command that fails makes the core open it
         // again, which fails too.
         fs::remove_file(data.path("workspaces").join("Home").join("workspace.json")).unwrap();
@@ -888,7 +936,7 @@ mod tests {
     #[test]
     fn damage_is_reported_by_every_answer_from_the_call_that_found_it_on() {
         let data = TempDir::new();
-        let mut session = Session::new(open(&data));
+        let mut session = session(&data);
         let looked = changes(&session, vec![damage(7, 0, 120)], Normalized::default());
         let first = session.respond(Ok(looked), Op::ListProjects, None);
         assert_eq!(first.is_error, Some(false));
@@ -910,7 +958,7 @@ mod tests {
     #[test]
     fn a_log_that_could_not_be_read_is_noted_by_the_call_that_met_it_and_not_kept() {
         let data = TempDir::new();
-        let mut session = Session::new(open(&data));
+        let mut session = session(&data);
         let looked = changes(&session, vec![unreadable(7, 0, 120)], Normalized::default());
         let first = session.respond(Ok(looked), Op::ListProjects, None);
         assert_eq!(first.is_error, Some(false));
@@ -943,7 +991,7 @@ mod tests {
     #[test]
     fn a_repair_is_told_once_and_a_repair_that_failed_with_its_reason() {
         let data = TempDir::new();
-        let mut session = Session::new(open(&data));
+        let mut session = session(&data);
         let repaired = Normalized {
             commits: 2,
             ..Normalized::default()
@@ -1025,7 +1073,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_call_that_waits_for_the_core_does_not_stop_the_server_reading() {
         let data = TempDir::new();
-        let server = Server::new(open(&data), "Claude via MCP");
+        let server = server(open(&data), &data);
         let session = Arc::clone(&server.session);
         let (mut client, _running) = connect(server).await;
 
@@ -1065,7 +1113,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unknown_tool_is_a_protocol_error_and_the_server_goes_on() {
         let data = TempDir::new();
-        let (mut client, _running) = connect(Server::new(open(&data), "Claude via MCP")).await;
+        let (mut client, _running) = connect(server(open(&data), &data)).await;
         client
             .send(json!({
                 "jsonrpc": "2.0", "id": 5, "method": "tools/call",
@@ -1224,7 +1272,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_call_the_client_cancelled_before_it_began_does_not_begin() {
         let data = TempDir::new();
-        let server = Server::new(with_project(&data), "Claude via MCP");
+        let server = server(with_project(&data), &data);
         let session = Arc::clone(&server.session);
         let (mut client, _running) = connect(server).await;
 
@@ -1284,7 +1332,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_call_that_panics_does_not_leave_the_others_waiting() {
         let data = TempDir::new();
-        let server = Server::new(with_project(&data), "Claude via MCP");
+        let server = server(with_project(&data), &data);
         let session = Arc::clone(&server.session);
         let (mut client, _running) = connect(server).await;
 

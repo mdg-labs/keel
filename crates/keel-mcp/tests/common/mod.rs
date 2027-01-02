@@ -533,7 +533,8 @@ pub fn set(values: &[&str]) -> BTreeSet<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
 }
 
-/// The tools of the server, as `tools/list` shows them: the reads, then the writes.
+/// The tools of the server, as `tools/list` shows them: the reads, then the writes, then the
+/// backup.
 pub const READ_TOOLS: &[&str] = &[
     "list_projects",
     "get_project",
@@ -566,6 +567,8 @@ pub const WRITE_TOOLS: &[&str] = &[
     "delete_task",
     "restore_task",
 ];
+
+pub const BACKUP_TOOL: &str = "back_up_workspace";
 
 pub fn row_named<'a>(page: &'a Value, name_key: &str, name: &str) -> Option<&'a Value> {
     page["rows"]

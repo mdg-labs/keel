@@ -313,9 +313,10 @@ history grows, and updates remain discrete units that a future relay can carry
      whose message says why the folder does not give the document back and to back the
      workspace up before closing Keel. The command whose compaction failed stays
      acknowledged.
-     - **The way back** is a backup of the running core, which for this document passes over
-       the newer snapshots that do not load (point 10), and a restore of it with the folder set
-       aside (point 12), which keeps those files.
+     - **The way back** is a backup of the running core (from `keel-mcp`, the tool
+       `back_up_workspace`, [ADR-0012](0012-agent-access-process-model.md)), which for this
+       document passes over the newer snapshots that do not load (point 10), and a restore of it
+       with the folder set aside (point 12), which keeps those files.
      - **Why not a new snapshot.** One numbered above the file that does not load would bury it
        (point 4), and the damaged or foreign file is not written over either. The kept document
        is in memory only: a process that ends without a backup leaves what the folder holds.

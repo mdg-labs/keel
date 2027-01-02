@@ -161,6 +161,35 @@ the peer directories and the segments and compares lengths: about 0.3 ms on the 
 (`the_cost_of_an_idle_call` in `crates/keel-core/tests/local_changes.rs`, an ignored test), which at
 100 ms of polling is 0.3% of one core.
 
+## Note (2027-01-02): saving a document that only `keel-mcp` holds
+
+A running core keeps its document, read-only, when the workspace folder no longer gives it back
+([ADR-0014](0014-persistence-on-disk.md), point 7), and the way back is a backup of that core.
+`keel workspace backup` is another process, which has only what the folder gives, and there is no
+channel between the two. So the server offers it itself, as the tool `back_up_workspace` (#321).
+
+- **One core call.** The tool runs `Core::backup`. It is no command of the core and writes nothing
+  in the workspace, so it works on a read-only one.
+- **No argument.** The server names the file, `backups/<workspace id>/mcp-<milliseconds>.keelbackup`
+  in the data folder, where the core puts its backups before a migration, and no file is replaced.
+  A client may let a server's tools run without asking each time, and a destination argument would
+  let a tool call create a file anywhere the user can write.
+- **It runs even when the look for other processes' changes fails,** which every other tool does
+  not: the core keeps the document in the very look that finds the loss, and the backup reads the
+  folder itself.
+- **The notice.** Every answer on a workspace with a damaged-snapshot notice carries the core's
+  message and a sentence of the server: a workspace kept in memory only is saved with
+  `back_up_workspace` before `keel-mcp` ends, and restored with
+  `keel workspace restore <path> --set-aside-existing`.
+- **Not chosen:** a backup the server takes by itself, when it finds the loss (a write no call
+  asked for, of the size of the workspace with its attachments) or when it ends (Claude Code ends
+  the process shortly after closing its input); a channel for `keel` to ask the server (the
+  decision above has none).
+- **Limits.** Nothing is saved until the tool is called. It needs the folder's `workspace.json`,
+  and it does not back up a workspace opened past a damaged snapshot (ADR-0014, point 10).
+
+The tests are in `crates/keel-mcp/tests/backup.rs`.
+
 ## References
 
 - rmcp: <https://github.com/modelcontextprotocol/rust-sdk>, <https://crates.io/crates/rmcp>
