@@ -1,5 +1,6 @@
+import { BASE_UI_SWIPE_IGNORE_SELECTOR } from "@base-ui/react/internals/constants";
 import { afterEach, describe, expect, it } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-react";
 import { ToastProvider, toastManager } from "@/components/ui/toast";
 
@@ -60,5 +61,37 @@ describe("ToastProvider", () => {
     expect(root.querySelectorAll("[data-slot=toast-action]")).toHaveLength(1);
     expect(root.querySelectorAll("button")).toHaveLength(1);
     expect(getComputedStyle(root).borderTopLeftRadius).toBe("10px");
+  });
+
+  it("takes no swipe from a title long enough to scroll", async () => {
+    await render(<ToastProvider />);
+    const title = "The description of KEEL-1234 was not saved. ".repeat(20).trim();
+    toastManager.add({ type: "error", title });
+    await expect.element(page.getByText(title, { exact: true })).toBeVisible();
+
+    const root = toastOf(title);
+    const titleBox = root.querySelector("[data-slot=toast-title]") as HTMLElement;
+    expect(titleBox.scrollHeight).toBeGreaterThan(titleBox.clientHeight);
+    expect(titleBox.matches(BASE_UI_SWIPE_IGNORE_SELECTOR)).toBe(true);
+
+    await Promise.all(root.getAnimations().map((animation) => animation.finished));
+    // Base UI measures a swipe from the first move, so the drag takes several.
+    const dragDown = (source: Element) =>
+      userEvent.dragAndDrop(source, source, {
+        sourcePosition: { x: 5, y: 2 },
+        targetPosition: { x: 5, y: 140 },
+        steps: 10,
+        // The drag ends outside the element it starts on.
+        force: true,
+      } as never);
+
+    await dragDown(titleBox);
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    expect(root.isConnected).toBe(true);
+    expect(root.hasAttribute("data-ending-style")).toBe(false);
+
+    // The same drag beside the title dismisses, so the one above would have done so too.
+    await dragDown(root.querySelector("[data-slot=toast-icon]") as HTMLElement);
+    await expect.element(page.getByText(title, { exact: true })).not.toBeInTheDocument();
   });
 });

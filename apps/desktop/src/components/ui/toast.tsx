@@ -6,7 +6,8 @@
 //   A toast follows the design guide (section 6.7): a 14 px icon for its kind (a toast without a
 //   kind shows the info icon), a title in UI size that wraps and is never cut, at most one further
 //   line that gives a reason in Small and muted, and at most one outline action; the popup has the
-//   10 px radius and moves for 180 ms.
+//   10 px radius and moves for 180 ms. A pointer down on the title starts no swipe, so a title long
+//   enough to scroll can be scrolled without dismissing the toast.
 
 "use client";
 
@@ -93,6 +94,7 @@ function ToastBody({ toast }: { toast: ToastItem }): React.ReactElement {
         {/* A title names what it is about, so it wraps; one longer than any window scrolls. */}
         <Toast.Title
           className="wrap-break-word max-h-[40vh] overflow-y-auto font-medium text-ui"
+          data-base-ui-swipe-ignore=""
           data-slot="toast-title"
         />
         <Toast.Description
