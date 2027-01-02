@@ -467,7 +467,8 @@ backup of the document only) is listed as `(content missing)` (`"stored": false`
 and writing it out fails with `not_found`; attaching the original file again puts the content back.
 
 `detach` takes the reference off the task. The content stays in the workspace and nothing removes
-it, so it is in every backup; history shows both changes. A deleted task takes no attachment.
+it, so it is in every backup that holds the attachments (a backup of the document only holds none);
+history shows both changes. A deleted task takes no attachment.
 
 `keel exec` runs `add_attachment` and `remove_attachment` too, but only for content the workspace
 already holds, and it does not put a file there.
